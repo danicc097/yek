@@ -89,7 +89,7 @@ pub fn serialize_repo(config: &YekConfig) -> Result<(String, Vec<ProcessedFile>)
     for path_str in &config.input_paths {
         let path = Path::new(path_str);
         // Check if path exists as a file, directory, or could be a glob pattern
-        if !path.exists() && !path_str.contains('*') && !path_str.contains('?') {
+        if !path.exists() && !parallel::is_glob_pattern(path_str) {
             non_existent_paths.push(path_str.clone());
         }
     }
@@ -138,12 +138,14 @@ pub fn serialize_repo(config: &YekConfig) -> Result<(String, Vec<ProcessedFile>)
 
     let mut files = merged_files;
 
-    // Sort final (priority asc, then file_index asc)
+    // Sort final (priority asc, then rel_path asc) and deduplicate overlapping inputs
     files.par_sort_by(|a, b| {
         a.priority
             .cmp(&b.priority)
             .then_with(|| a.rel_path.cmp(&b.rel_path))
     });
+    let mut seen_paths = std::collections::HashSet::with_capacity(files.len());
+    files.retain(|f| seen_paths.insert(f.rel_path.clone()));
 
     // If no files were processed and we had non-existent paths, provide additional context
     if files.is_empty() && !non_existent_paths.is_empty() {
@@ -347,4 +349,3 @@ pub fn parse_token_limit(limit: &str) -> anyhow::Result<usize> {
 pub fn count_tokens(text: &str) -> usize {
     get_tokenizer().encode_with_special_tokens(text).len()
 }
-
