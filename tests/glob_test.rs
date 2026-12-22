@@ -6,6 +6,7 @@ use tempfile::TempDir;
 use yek::config::YekConfig;
 use yek::defaults::DEFAULT_IGNORE_PATTERNS;
 use yek::parallel::{is_glob_pattern, parse_glob_pattern};
+use yek::priority::PriorityRule;
 use yek::serialize_repo;
 
 fn create_file(root: &Path, rel: &str, content: &str) {
@@ -122,7 +123,7 @@ fn build_fixture() -> TempDir {
     create_bytes(r, "a/watchlist_bin.txt", &[0x00, 0x01, 0x02, 0x03]);
     create_bytes(r, "a/watchlist.bin", b"fake bin ext");
 
-    // Shebang files (must match include glob before bypassing ignore checks)
+    // Shebang files (still respect ignore rules consistently with .gitignore)
     create_file(r, "scripts/run_watchlist.sh", "#!/bin/sh\necho ok\n");
     create_file(r, "scripts/other.sh", "#!/bin/sh\necho other\n");
 
@@ -163,8 +164,25 @@ fn extract_cli_headers(stdout: &str) -> Vec<String> {
     stdout
         .lines()
         .filter_map(|line| line.strip_prefix(">>>> "))
-        .map(|p| p.trim().replace('\\', "/"))
+        .map(|p| p.trim_end_matches('\r').replace('\\', "/"))
         .collect()
+}
+
+fn run_cli(root: &Path, args: &[&str]) -> (Vec<String>, String) {
+    let output = Command::cargo_bin("yek")
+        .expect("yek binary not found")
+        .current_dir(root)
+        .args(args)
+        .output()
+        .expect("failed to execute yek");
+    let stdout = String::from_utf8(output.stdout).expect("invalid utf8 stdout");
+    let stderr = String::from_utf8(output.stderr).expect("invalid utf8 stderr");
+    assert!(
+        output.status.success(),
+        "args={args:?} failed with {:?}\nstderr: {stderr}\nstdout: {stdout}",
+        output.status
+    );
+    (extract_cli_headers(&stdout), stderr)
 }
 
 #[test]
@@ -226,6 +244,31 @@ fn test_is_glob_pattern_table() {
             expected: true,
             meaning: "multi-glob for any .cpp descendant of any gen/ dir -> detected as glob",
         },
+        Case {
+            raw: "src/{main,lib}.rs",
+            expected: true,
+            meaning: "leaf brace alternation without */?/[ -> still detected as glob so it expands instead of warning 'does not exist'",
+        },
+        Case {
+            raw: "{src,lib}/*.cpp",
+            expected: true,
+            meaning: "prefix brace alternation -> detected as glob and split before '{src,lib}'",
+        },
+        Case {
+            raw: "src/{a,b",
+            expected: true,
+            meaning: "unclosed brace containing comma -> detected as glob so glob validation reports an error instead of 'does not exist'",
+        },
+        Case {
+            raw: "src/{a,{b,c}}.rs",
+            expected: true,
+            meaning: "nested brace alternation -> detected as glob",
+        },
+        Case {
+            raw: "src/file{bar}.rs",
+            expected: false,
+            meaning: "braces without comma -> not an alternation, treated as literal path",
+        },
     ];
 
     for c in cases {
@@ -235,6 +278,19 @@ fn test_is_glob_pattern_table() {
             "raw='{}' ({})",
             c.raw,
             c.meaning
+        );
+    }
+
+    #[cfg(not(windows))]
+    {
+        // On Unix, backslash escapes metacharacters so literal filenames are not treated as globs.
+        assert!(
+            !is_glob_pattern(r"src/file\{a,b\}.rs"),
+            "escaped braces on Unix must not be treated as alternation"
+        );
+        assert!(
+            !is_glob_pattern(r"src/file\*.cpp"),
+            "escaped '*' on Unix must not be treated as wildcard"
         );
     }
 }
@@ -270,6 +326,41 @@ fn test_parse_glob_pattern_table() {
             pattern: "/**/",
             is_dir_only: true,
             meaning: "bare '**/' matches every subdirectory and its files, preventing root-level standalone files from matching",
+        },
+        Case {
+            raw: "*/",
+            walk_root: ".",
+            pattern: "/*/",
+            is_dir_only: true,
+            meaning: "single-segment '*/' matches every direct subdirectory and its descendants while excluding root-level standalone files",
+        },
+        Case {
+            raw: "*/*",
+            walk_root: ".",
+            pattern: "*/*",
+            is_dir_only: false,
+            meaning: "two-segment '*/*' stays anchored to root, matching files at exact depth 2 only",
+        },
+        Case {
+            raw: "*/gen/*.cpp",
+            walk_root: ".",
+            pattern: "*/gen/*.cpp",
+            is_dir_only: false,
+            meaning: "single '*' before 'gen' matches direct '.cpp' children of 'gen/' exactly one level below root",
+        },
+        Case {
+            raw: "a/**",
+            walk_root: "a",
+            pattern: "/**",
+            is_dir_only: false,
+            meaning: "concrete prefix 'a' with '/**' matches every non-ignored file at any depth under 'a/'",
+        },
+        Case {
+            raw: "**/gen",
+            walk_root: ".",
+            pattern: "**/gen",
+            is_dir_only: false,
+            meaning: "without a trailing slash, '**/gen' matches files literally named 'gen' rather than files inside a 'gen/' dir",
         },
         Case {
             raw: "*.txt",
@@ -354,6 +445,13 @@ fn test_parse_glob_pattern_table() {
             pattern: "**/b/**/*.cpp",
             is_dir_only: false,
             meaning: "narrows walk_root to 'a', matching any '.cpp' descendant of any 'b' dir under 'a' only",
+        },
+        Case {
+            raw: "a/**/b//*.cpp",
+            walk_root: "a",
+            pattern: "**/b/*.cpp",
+            is_dir_only: false,
+            meaning: "repeated slashes inside pattern segments are collapsed cleanly instead of leaking '//' to globset",
         },
         Case {
             raw: "./src/**/*.cpp",
@@ -459,6 +557,55 @@ fn test_parse_glob_pattern_table() {
             pattern: "/*.cpp",
             is_dir_only: false,
             meaning: "repeated slashes inside the concrete prefix are trimmed cleanly to walk_root 'a/b'",
+        },
+        Case {
+            raw: "{src,lib}/*.cpp",
+            walk_root: ".",
+            pattern: "{src,lib}/*.cpp",
+            is_dir_only: false,
+            meaning: "splits before prefix brace segment so walk_root is '.' instead of nonexistent literal '{src,lib}'",
+        },
+        Case {
+            raw: "src/{main,lib}.rs",
+            walk_root: "src",
+            pattern: "/{main,lib}.rs",
+            is_dir_only: false,
+            meaning: "anchors single-segment leaf brace alternation inside 'src' so it matches direct children only",
+        },
+        Case {
+            raw: "{src,lib}/",
+            walk_root: ".",
+            pattern: "/{src,lib}/",
+            is_dir_only: true,
+            meaning: "prefix brace directory glob preserves dir-only semantics across alternating root directories",
+        },
+        Case {
+            raw: "src/{a/b,c/d}.rs",
+            walk_root: "src",
+            pattern: "{a/b,c/d}.rs",
+            is_dir_only: false,
+            meaning: "brace alternation spanning slashes stays in the relative pattern rooted at 'src'",
+        },
+        Case {
+            raw: "dir/*.cpp ",
+            walk_root: "dir",
+            pattern: "/*.cpp\\ ",
+            is_dir_only: false,
+            meaning: "escapes unescaped trailing space so gitignore parsing does not silently strip it",
+        },
+        Case {
+            raw: r"dir/*.cpp\ ",
+            walk_root: "dir",
+            pattern: r"/*.cpp\ ",
+            is_dir_only: false,
+            meaning: "already-escaped trailing space is preserved without double-escaping",
+        },
+        Case {
+            raw: r"dir/*.cpp\\ ",
+            walk_root: "dir",
+            pattern: r"/*.cpp\\\ ",
+            is_dir_only: false,
+            meaning: "literal backslash before trailing space (even backslash count) still escapes the space",
         },
     ];
 
@@ -1382,7 +1529,7 @@ fn test_cli_recursive_globs_table() {
         CliCase {
             name: "cli glob rooted inside default-ignored build/ dir stays ignored",
             args: &["--no-config", "build/**/*_test.cpp"],
-            meaning: "regression test for resolve_ignore_root: default ignore 'build/**' must still apply even when walk_root is narrowed to 'build/'",
+            meaning: "regression test for resolve_ignore_roots: default ignore 'build/**' must still apply even when walk_root is narrowed to 'build/'",
             expected: &[],
             forbid_stderr: Some("does not exist"),
         },
@@ -1406,7 +1553,7 @@ fn test_cli_recursive_globs_table() {
                 "--ignore-patterns",
                 "src/sub/",
             ],
-            meaning: "regression test for resolve_ignore_root: repo-relative '--ignore-patterns src/sub/' must apply even when walk_root is 'src/sub/'",
+            meaning: "regression test for resolve_ignore_roots: repo-relative '--ignore-patterns src/sub/' must apply even when walk_root is 'src/sub/'",
             expected: &[],
             forbid_stderr: Some("does not exist"),
         },
@@ -1469,27 +1616,30 @@ fn test_cli_recursive_globs_table() {
             expected: &[],
             forbid_stderr: Some("does not exist"),
         },
+        CliCase {
+            name: "cli shebang respects ignore-patterns",
+            args: &["--no-config", "**/*watchlist*", "--ignore-patterns", "scripts/"],
+            meaning: "shebang script 'scripts/run_watchlist.sh' obeys explicit '--ignore-patterns scripts/' consistently with '.gitignore'",
+            expected: &[
+                ".hidden/hidden_watchlist.rs",
+                ".watchlist",
+                "a/b/c/watchlist_deep_test.cpp",
+                "exact/watchlist",
+                "my dir/watchlist item.cpp",
+                "my_watchlist",
+                "my_watchlist_item.go",
+                "src/sub/my_watchlist",
+                "src/sub/my_watchlist_view.cpp",
+                "src/sub/watchlist_store.go",
+                "watchlist.go",
+                "watchlist/watchlist.go",
+            ],
+            forbid_stderr: Some("does not exist"),
+        },
     ];
 
     for c in cases {
-        let output = Command::cargo_bin("yek")
-            .expect("yek binary not found")
-            .current_dir(root)
-            .args(c.args)
-            .output()
-            .expect("failed to execute yek");
-
-        let stdout = String::from_utf8(output.stdout).expect("invalid utf8 stdout");
-        let stderr = String::from_utf8(output.stderr).expect("invalid utf8 stderr");
-
-        assert!(
-            output.status.success(),
-            "case '{}' ({}) failed with status {:?}\nstderr: {stderr}\nstdout: {stdout}",
-            c.name,
-            c.meaning,
-            output.status
-        );
-
+        let (headers, stderr) = run_cli(root, c.args);
         if let Some(forbidden) = c.forbid_stderr {
             assert!(
                 !stderr.contains(forbidden),
@@ -1498,9 +1648,586 @@ fn test_cli_recursive_globs_table() {
                 c.meaning
             );
         }
-
-        assert_exact_set(c.name, c.meaning, extract_cli_headers(&stdout), c.expected);
+        assert_exact_set(c.name, c.meaning, headers, c.expected);
     }
+}
+
+#[test]
+fn test_brace_alternation_end_to_end() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    for rel in [
+        "src/main.cpp",
+        "src/util.cpp",
+        "src/a.cpp",
+        "src/b.cpp",
+        "src/c.cpp",
+        "lib/lib.cpp",
+        "lib/sub/deep.cpp",
+        "other/x.cpp",
+        "watchlist/w.go",
+    ] {
+        create_file(root, rel, rel);
+    }
+
+    let cases: &[(&str, &[&str], &str, &[&str])] = &[
+        (
+            "prefix brace",
+            &["--no-config", "{src,lib}/*.cpp"],
+            "expands prefix brace alternation before walking so direct '.cpp' children of 'src/' and 'lib/' match (excludes 'other/' and nested 'lib/sub/')",
+            &["lib/lib.cpp", "src/a.cpp", "src/b.cpp", "src/c.cpp", "src/main.cpp", "src/util.cpp"],
+        ),
+        (
+            "leaf brace only",
+            &["--no-config", "src/{main,util}.cpp"],
+            "recognizes brace alternation even without '*', '?', or '[' and emits no 'does not exist' warning",
+            &["src/main.cpp", "src/util.cpp"],
+        ),
+        (
+            "dir brace",
+            &["--no-config", "{lib,watchlist}/"],
+            "directory-only brace alternation matches all descendants inside each listed directory",
+            &["lib/lib.cpp", "lib/sub/deep.cpp", "watchlist/w.go"],
+        ),
+        (
+            "nested brace",
+            &["--no-config", "src/{a,{b,c}}.cpp"],
+            "supports nested brace alternation inside a concrete directory",
+            &["src/a.cpp", "src/b.cpp", "src/c.cpp"],
+        ),
+    ];
+
+    for &(name, args, meaning, expected) in cases {
+        let (headers, stderr) = run_cli(root, args);
+        assert!(
+            !stderr.contains("does not exist"),
+            "case '{name}' ({meaning}) unexpectedly warned 'does not exist': {stderr}"
+        );
+        assert_exact_set(name, meaning, headers, expected);
+    }
+
+    // Unclosed brace alternation must fail glob validation instead of silently returning empty.
+    let bad_cfg = YekConfig {
+        input_paths: vec![format!("{}/src/{{a,b", root.display())],
+        stream: true,
+        ..YekConfig::default()
+    };
+    assert!(serialize_repo(&bad_cfg).is_err());
+}
+
+#[test]
+fn test_literal_paths_with_glob_metacharacters() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    for rel in [
+        "app/users/[id]/page.tsx",
+        "app/users/[id]/layout.tsx",
+        "app/users/i/decoy.tsx",
+        "app/users/d/decoy.tsx",
+        "my[proj]/src/main.cpp",
+        "my1/src/decoy.cpp",
+    ] {
+        create_file(root, rel, rel);
+    }
+
+    let (h1, err1) = run_cli(root, &["--no-config", "app/users/[id]/page.tsx"]);
+    assert!(!err1.contains("does not exist"));
+    assert_exact_set(
+        "literal file with brackets",
+        "existing file containing '[id]' is treated literally instead of as a character class matching 'i' or 'd'",
+        h1,
+        &["page.tsx"],
+    );
+
+    let (h2, _) = run_cli(root, &["--no-config", "app/users/[id]/*.tsx"]);
+    assert_exact_set(
+        "dir with brackets + glob",
+        "advances walk_root into existing literal directory 'app/users/[id]' so decoys 'i/' and 'd/' are excluded",
+        h2,
+        &["app/users/[id]/layout.tsx", "app/users/[id]/page.tsx"],
+    );
+
+    let abs_glob = format!("{}/my[proj]/src/*.cpp", root.to_string_lossy().replace('\\', "/"));
+    let (h3, _) = run_cli(root, &["--no-config", &abs_glob]);
+    assert_exact_set(
+        "abs dir with brackets",
+        "absolute path under an existing directory containing '[' advances walk_root past 'my[proj]' instead of matching 'my1/'",
+        h3,
+        &["my[proj]/src/main.cpp"],
+    );
+}
+
+#[test]
+fn test_parent_dir_traversal_globs() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join(".git")).unwrap();
+    create_file(root, ".gitignore", "gitignored.cpp\n");
+    for rel in [
+        "root.cpp",
+        "gitignored.cpp",
+        "build/ignored.cpp",
+        "sub/a.cpp",
+        "sub/b.cpp",
+    ] {
+        create_file(root, rel, rel);
+    }
+
+    let (h1, _) = run_cli(&root.join("sub"), &["--no-config", "../*.cpp"]);
+    assert_exact_set(
+        "parent direct glob",
+        "normalizes '..' to parent repo root so direct '.cpp' children obey root '.gitignore' (excluding 'gitignored.cpp')",
+        h1,
+        &["root.cpp"],
+    );
+
+    let (h2, _) = run_cli(&root.join("sub"), &["--no-config", "../**/*.cpp"]);
+    assert_exact_set(
+        "parent recursive glob keeps root ignores",
+        "normalizes '..' before resolve_ignore_roots so default 'build/**' and root '.gitignore' still apply from inside 'sub/'",
+        h2,
+        &["root.cpp", "sub/a.cpp", "sub/b.cpp"],
+    );
+
+    let (h3, _) = run_cli(root, &["--no-config", "sub/../sub/*.cpp", "sub/*.cpp"]);
+    assert_exact_set(
+        "parent normalized dedup",
+        "normalizes 'sub/../sub' to 'sub' so overlapping inputs produce identical rel_paths and deduplicate cleanly",
+        h3,
+        &["sub/a.cpp", "sub/b.cpp"],
+    );
+
+    let (h4, _) = run_cli(root, &["--no-config", "sub/../*.cpp"]);
+    assert_exact_set(
+        "sub/.. normalized rel_path",
+        "emits 'root.cpp' instead of unnormalized 'sub/../root.cpp'",
+        h4,
+        &["root.cpp"],
+    );
+}
+
+#[test]
+fn test_nested_and_intermediate_gitignore() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    create_file(root, ".gitignore", "gitignored_dir/\n!allow_me.cpp\n");
+    create_file(root, "src/gen/.gitignore", "/direct.cpp\n");
+    create_file(root, "neg/.gitignore", "*.cpp\n");
+    create_file(root, "neg/sub/.gitignore", "!/keep.cpp\n");
+    create_file(root, "mid/.gitignore", "deep/skip.cpp\n");
+    create_file(root, "dotignore/.ignore", "skipped.cpp\n");
+
+    for rel in [
+        "src/gen/direct.cpp",
+        "src/gen/sub/direct.cpp",
+        "neg/sub/keep.cpp",
+        "neg/sub/drop.cpp",
+        "neg/sub/inner/keep.cpp",
+        "mid/deep/skip.cpp",
+        "gitignored_dir/keep.cpp",
+        "gitignored_dir/drop.cpp",
+        "allow_me.cpp",
+        "build/keep/a.cpp",
+        "build/keep/sub/b.cpp",
+        "build/drop.cpp",
+        "dotignore/skipped.cpp",
+        "dotignore/kept.cpp",
+    ] {
+        create_file(root, rel, rel);
+    }
+
+    let (h1, _) = run_cli(root, &["--no-config", "src/gen/**/*.cpp"]);
+    assert_exact_set(
+        "nested anchored ignore glob",
+        "anchors '/direct.cpp' in 'src/gen/.gitignore' to 'src/gen/' (excludes direct child, keeps 'src/gen/sub/direct.cpp')",
+        h1,
+        &["src/gen/sub/direct.cpp"],
+    );
+    let (h2, _) = run_cli(root, &["--no-config", "src/gen/direct.cpp"]);
+    assert_exact_set(
+        "nested anchored ignore single file",
+        "explicit single file 'src/gen/direct.cpp' obeys '/direct.cpp' anchored to 'src/gen/.gitignore'",
+        h2,
+        &[],
+    );
+    let (h3, _) = run_cli(root, &["--no-config", "src/gen/sub/direct.cpp"]);
+    assert_exact_set(
+        "nested anchored ignore keeps deeper",
+        "explicit deeper file 'src/gen/sub/direct.cpp' is not matched by '/direct.cpp' in 'src/gen/.gitignore'",
+        h3,
+        &["direct.cpp"],
+    );
+
+    let (h4, _) = run_cli(root, &["--no-config", "neg/**/*.cpp"]);
+    assert_exact_set(
+        "nested negation overrides parent",
+        "anchored negation '!/keep.cpp' in 'neg/sub/.gitignore' overrides parent 'neg/.gitignore' '*.cpp' for direct child only",
+        h4,
+        &["neg/sub/keep.cpp"],
+    );
+
+    let (h5, _) = run_cli(root, &["--no-config", "mid/deep/skip.cpp"]);
+    assert_exact_set(
+        "intermediate gitignore single file",
+        "loads intermediate 'mid/.gitignore' when checking explicit single file 'mid/deep/skip.cpp'",
+        h5,
+        &[],
+    );
+
+    let (h6, _) = run_cli(
+        root,
+        &[
+            "--no-config",
+            "gitignored_dir/**/*.cpp",
+            "--unignore-patterns",
+            "gitignored_dir/keep.cpp",
+        ],
+    );
+    assert_exact_set(
+        "unignore overrides gitignore",
+        "explicit '--unignore-patterns gitignored_dir/keep.cpp' takes precedence over '.gitignore' ignoring 'gitignored_dir/'",
+        h6,
+        &["gitignored_dir/keep.cpp"],
+    );
+
+    let (h7, _) = run_cli(
+        root,
+        &["--no-config", "allow_me.cpp", "--ignore-patterns", "allow_me.cpp"],
+    );
+    assert_exact_set(
+        "CLI ignore overrides gitignore allowlist",
+        "explicit '--ignore-patterns allow_me.cpp' takes precedence over '!allow_me.cpp' in '.gitignore'",
+        h7,
+        &[],
+    );
+
+    let (h8, _) = run_cli(
+        root,
+        &["--no-config", "build/**/*.cpp", "--unignore-patterns", "build/keep/"],
+    );
+    assert_exact_set(
+        "dir-only unignore overrides default build/**",
+        "user dir-only unignore '!build/keep/' overrides default-layer 'build/**' for descendants of 'build/keep/'",
+        h8,
+        &["build/keep/a.cpp", "build/keep/sub/b.cpp"],
+    );
+
+    let (h9, _) = run_cli(root, &["--no-config", "dotignore/**/*.cpp"]);
+    assert_exact_set(
+        ".ignore file respected",
+        "WalkBuilder standard filters still exclude entries listed in '.ignore'",
+        h9,
+        &["dotignore/kept.cpp"],
+    );
+}
+
+#[test]
+fn test_multi_input_base_dir_and_dedup() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    for rel in ["src/foo.cpp", "src/sub/a.cpp", "src/sub/b.go", "gen/g.cpp", "root.cpp"] {
+        create_file(root, rel, rel);
+    }
+
+    let (h1, _) = run_cli(root, &["--no-config", "src/foo.cpp", "src/foo.cpp"]);
+    assert_exact_set(
+        "duplicate literal file",
+        "uses parent dir instead of file itself as shared base so duplicate file emits 'foo.cpp' once instead of an empty header",
+        h1,
+        &["foo.cpp"],
+    );
+
+    let (h2, _) = run_cli(root, &["--no-config", "src/sub/*.cpp", "src/sub/*.go"]);
+    assert_exact_set(
+        "two globs in same subdir keep prefix",
+        "keeps globs under cwd anchored to cwd so 'src/sub/' prefix is preserved across multi-glob runs",
+        h2,
+        &["src/sub/a.cpp", "src/sub/b.go"],
+    );
+
+    // Verify ^src/sub/ priority rules still match in multi-glob runs anchored via enclosing .git root.
+    let git_dir = TempDir::new().unwrap();
+    let git_root = git_dir.path();
+    fs::create_dir(git_root.join(".git")).unwrap();
+    create_file(git_root, "src/sub/a.cpp", "a");
+    create_file(git_root, "src/sub/b.go", "b");
+    let cfg = YekConfig {
+        input_paths: vec![
+            format!("{}/src/sub/*.cpp", git_root.to_string_lossy().replace('\\', "/")),
+            format!("{}/src/sub/*.go", git_root.to_string_lossy().replace('\\', "/")),
+        ],
+        ignore_patterns: DEFAULT_IGNORE_PATTERNS.iter().map(|s| (*s).to_string()).collect(),
+        priority_rules: vec![PriorityRule {
+            pattern: r"^src/sub/".to_string(),
+            score: 100,
+        }],
+        stream: true,
+        ..YekConfig::default()
+    };
+    let (_, files) = serialize_repo(&cfg).unwrap();
+    assert!(
+        files
+            .iter()
+            .any(|f| f.rel_path.replace('\\', "/") == "src/sub/a.cpp" && f.priority == 120),
+        "expected src/sub/a.cpp with priority 120 (100 rule + 20 source), got: {:?}",
+        files.iter().map(|f| (&f.rel_path, f.priority)).collect::<Vec<_>>()
+    );
+
+    let (h3, _) = run_cli(root, &["--no-config", "gen/", "root.cpp", "**/a.cpp"]);
+    assert_exact_set(
+        "mixed dir + file + glob",
+        "combines literal directory, literal file, and recursive glob under common root",
+        h3,
+        &["gen/g.cpp", "root.cpp", "src/sub/a.cpp"],
+    );
+
+    let abs_foo = root.join("src/foo.cpp").to_string_lossy().to_string();
+    let (h4, _) = run_cli(root, &["--no-config", "src/foo.cpp", &abs_foo]);
+    assert_exact_set(
+        "relative + absolute same file",
+        "relative and absolute inputs pointing to the same file resolve to identical rel_path and deduplicate",
+        h4,
+        &["foo.cpp"],
+    );
+
+    // Two disjoint tempdirs outside cwd without .git must produce distinct rel_paths.
+    let d1 = TempDir::new().unwrap();
+    let d2 = TempDir::new().unwrap();
+    create_file(d1.path(), "same.cpp", "one");
+    create_file(d2.path(), "same.cpp", "two");
+    let cfg_disjoint = YekConfig {
+        input_paths: vec![
+            format!("{}/*.cpp", d1.path().to_string_lossy().replace('\\', "/")),
+            format!("{}/*.cpp", d2.path().to_string_lossy().replace('\\', "/")),
+        ],
+        stream: true,
+        ..YekConfig::default()
+    };
+    let (_, disjoint_files) = serialize_repo(&cfg_disjoint).unwrap();
+    assert_eq!(disjoint_files.len(), 2);
+    assert_ne!(disjoint_files[0].rel_path, disjoint_files[1].rel_path);
+}
+
+#[test]
+fn test_extra_pattern_syntax_cases() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    for rel in [
+        "top.cpp",
+        "d1/one.cpp",
+        "d1/nested/two.cpp",
+        "a/root_a.cpp",
+        "a/b/direct.cpp",
+        "a/x/b/deep.cpp",
+        "a/b/sub/too_deep.cpp",
+        "exact/gen",
+        "gen/top.cpp",
+        "gen/sub/gen/inner.cpp",
+        "!bangdir/f.cpp",
+        "#hashdir/f.cpp",
+        "文档/文件😀.cpp",
+        "trail .cpp",
+        "trail.cpp",
+    ] {
+        create_file(root, rel, rel);
+    }
+
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            "*/",
+            "matches every file inside direct subdirectories while excluding root-level 'top.cpp', 'trail .cpp', and 'trail.cpp'",
+            &[
+                "a/b/direct.cpp",
+                "a/b/sub/too_deep.cpp",
+                "a/root_a.cpp",
+                "a/x/b/deep.cpp",
+                "d1/nested/two.cpp",
+                "d1/one.cpp",
+                "exact/gen",
+                "gen/sub/gen/inner.cpp",
+                "gen/top.cpp",
+                "!bangdir/f.cpp",
+                "#hashdir/f.cpp",
+                "文档/文件😀.cpp",
+            ],
+        ),
+        (
+            "*/*",
+            "matches files at exact depth 2 from root only (excludes root files and depth 3+ descendants)",
+            &[
+                "a/root_a.cpp",
+                "d1/one.cpp",
+                "exact/gen",
+                "gen/top.cpp",
+                "!bangdir/f.cpp",
+                "#hashdir/f.cpp",
+                "文档/文件😀.cpp",
+            ],
+        ),
+        (
+            "a/**",
+            "matches every non-ignored descendant under 'a/' (same coverage as 'a/**/*')",
+            &["a/b/direct.cpp", "a/b/sub/too_deep.cpp", "a/root_a.cpp", "a/x/b/deep.cpp"],
+        ),
+        (
+            "a/**/*",
+            "explicit recursive wildcard under 'a/' matches direct and nested files identically to 'a/**'",
+            &["a/b/direct.cpp", "a/b/sub/too_deep.cpp", "a/root_a.cpp", "a/x/b/deep.cpp"],
+        ),
+        (
+            "**/gen",
+            "without trailing '/', matches only the file literally named 'gen' ('exact/gen') and not files inside 'gen/' dirs",
+            &["exact/gen"],
+        ),
+        (
+            "a/**/**/b/*.cpp",
+            "repeated consecutive '**' behaves identically to a single '**' and excludes 'a/b/sub/too_deep.cpp'",
+            &["a/b/direct.cpp", "a/x/b/deep.cpp"],
+        ),
+        (
+            "a/**/b//*.cpp",
+            "double slashes inside pattern segments are collapsed cleanly so direct children of 'a/**/b' still match",
+            &["a/b/direct.cpp", "a/x/b/deep.cpp"],
+        ),
+        (
+            "!bangdir*/",
+            "leading '!' on a directory glob is escaped so literal '!bangdir/' descendants match",
+            &["!bangdir/f.cpp"],
+        ),
+        (
+            "#hashdir*/",
+            "leading '#' on a directory glob is escaped so literal '#hashdir/' descendants match",
+            &["#hashdir/f.cpp"],
+        ),
+        (
+            "文档/*😀*.cpp",
+            "Unicode directory names and emoji characters inside glob patterns match accurately",
+            &["文档/文件😀.cpp"],
+        ),
+        (
+            "* .cpp",
+            "space inside filename glob matches 'trail .cpp' without matching 'trail.cpp'",
+            &["trail .cpp"],
+        ),
+    ];
+
+    for &(raw, meaning, expected) in cases {
+        let (headers, _) = run_cli(root, &["--no-config", raw]);
+        assert_exact_set(raw, meaning, headers, expected);
+    }
+
+    // cwd literally named `gen` running `**/gen/*.cpp` must not treat cwd itself as a matching `gen/` segment.
+    let (gen_headers, _) = run_cli(&root.join("gen"), &["--no-config", "**/gen/*.cpp"]);
+    assert_exact_set(
+        "cwd named gen",
+        "must not match top-level 'top.cpp' inside cwd 'gen/', only nested 'sub/gen/inner.cpp'",
+        gen_headers,
+        &["sub/gen/inner.cpp"],
+    );
+
+    #[cfg(unix)]
+    {
+        // NTFS forbids trailing spaces in filenames, so test literal trailing-space matching on Unix only.
+        create_file(root, "endspace ", "space");
+        create_file(root, "endspace_no", "no");
+        let (space_headers, _) = run_cli(root, &["--no-config", "endspace* "]);
+        assert_exact_set(
+            "trailing space pattern",
+            "escaped trailing space matches only 'endspace ' and prevents matching 'endspace_no'",
+            space_headers,
+            &["endspace "],
+        );
+    }
+}
+
+#[test]
+fn test_globs_with_config_stdin_and_cli_flags() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    create_file(root, "first.cpp", "void first() { int x = 1; }\n");
+    create_file(root, "second.cpp", "void second() { int y = 2; }\n");
+    create_file(root, "drop_me.cpp", "void drop() {}\n");
+    // clap-config-file 0.6.0 reads config keys in kebab-case.
+    create_file(
+        root,
+        "yek.yaml",
+        "ignore-patterns:\n  - \"drop_me.cpp\"\npriority-rules:\n  - pattern: \"^first\\\\.cpp$\"\n    score: 100\n  - pattern: \"^second\\\\.cpp$\"\n    score: 10\n",
+    );
+
+    let (headers, _) = run_cli(root, &["*.cpp"]);
+    assert_eq!(
+        headers,
+        vec!["second.cpp", "first.cpp"],
+        "yek.yaml should drop 'drop_me.cpp' and order higher-priority 'first.cpp' last"
+    );
+
+    // Input path piped via stdin
+    let stdin_out = Command::cargo_bin("yek")
+        .unwrap()
+        .current_dir(root)
+        .args(["--no-config"])
+        .write_stdin("first.cpp\n")
+        .output()
+        .unwrap();
+    assert!(stdin_out.status.success());
+    let stdin_stdout = String::from_utf8(stdin_out.stdout).unwrap();
+    assert_exact_set(
+        "glob stdin",
+        "reads piped input path from stdin when no positional args are passed",
+        extract_cli_headers(&stdin_stdout),
+        &["first.cpp"],
+    );
+
+    // --tree-header with glob includes tree and file contents
+    let th = Command::cargo_bin("yek")
+        .unwrap()
+        .current_dir(root)
+        .args(["--no-config", "--tree-header", "*.cpp"])
+        .output()
+        .unwrap();
+    assert!(th.status.success());
+    let th_out = String::from_utf8(th.stdout).unwrap();
+    assert!(th_out.contains("Directory structure:") && th_out.contains("first.cpp"));
+
+    // --tree-only with glob emits tree without file sections
+    let to = Command::cargo_bin("yek")
+        .unwrap()
+        .current_dir(root)
+        .args(["--no-config", "--tree-only", "*.cpp"])
+        .output()
+        .unwrap();
+    assert!(to.status.success());
+    let to_out = String::from_utf8(to.stdout).unwrap();
+    assert!(to_out.contains("Directory structure:") && !to_out.contains(">>>>"));
+
+    // --json with glob produces valid JSON array
+    let js = Command::cargo_bin("yek")
+        .unwrap()
+        .current_dir(root)
+        .args(["--no-config", "--json", "first.cpp"])
+        .output()
+        .unwrap();
+    assert!(js.status.success());
+    let parsed: serde_json::Value = serde_json::from_slice(&js.stdout).unwrap();
+    assert_eq!(parsed.as_array().unwrap().len(), 1);
+
+    // --peek with glob strips C++ function body while keeping signature
+    let pk = Command::cargo_bin("yek")
+        .unwrap()
+        .current_dir(root)
+        .args(["--no-config", "--peek", "first.cpp"])
+        .output()
+        .unwrap();
+    assert!(pk.status.success());
+    let pk_out = String::from_utf8(pk.stdout).unwrap();
+    assert!(pk_out.contains("void first();") && !pk_out.contains("int x = 1"));
+
+    // --tokens and --max-size work cleanly with glob inputs
+    let (tk, _) = run_cli(root, &["--no-config", "--tokens", "500", "first.cpp"]);
+    assert_exact_set("--tokens", "respects token cap on glob selection", tk, &["first.cpp"]);
+
+    let (ms, _) = run_cli(root, &["--no-config", "--max-size", "10KB", "first.cpp"]);
+    assert_exact_set("--max-size", "respects byte cap on glob selection", ms, &["first.cpp"]);
 }
 
 #[test]
@@ -1525,15 +2252,8 @@ fn test_globstar_all_and_dir_only() {
     ];
 
     for (raw, meaning, expected) in cases {
-        let output = Command::cargo_bin("yek")
-            .expect("yek binary not found")
-            .current_dir(root)
-            .args(["--no-config", raw])
-            .output()
-            .expect("failed to execute yek");
-        assert!(output.status.success());
-        let stdout = String::from_utf8(output.stdout).unwrap();
-        assert_exact_set(raw, meaning, extract_cli_headers(&stdout), expected);
+        let (headers, _) = run_cli(root, &["--no-config", raw]);
+        assert_exact_set(raw, meaning, headers, expected);
     }
 }
 
@@ -1563,11 +2283,71 @@ fn test_glob_inside_git_repo_from_outside_cwd() {
     };
 
     let (_, files) = serialize_repo(&cfg).unwrap();
+    // Assert raw f.rel_path directly (no strip_prefix masking).
+    let raw_paths: Vec<String> = files.iter().map(|f| f.rel_path.replace('\\', "/")).collect();
     assert_exact_set(
         "git repo ignore root from outside cwd",
-        "finds enclosing '.git' root so default 'build/**' excludes 'built_test.cpp' while '!build/keep_test.cpp' keeps 'keep_test.cpp'",
-        rel_paths_from_serialize(repo, &files),
+        "finds enclosing '.git' root so default 'build/**' excludes 'built_test.cpp', '!build/keep_test.cpp' keeps 'keep_test.cpp', and rel_path is repo-relative",
+        raw_paths,
         &["build/keep_test.cpp"],
+    );
+}
+
+#[test]
+fn test_glob_raw_rel_path_outside_cwd_without_git() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    create_file(root, "keep.cpp", "keep");
+
+    let cfg = YekConfig {
+        input_paths: vec![format!("{}/*.cpp", root.to_string_lossy().replace('\\', "/"))],
+        stream: true,
+        ..YekConfig::default()
+    };
+
+    let (_, files) = serialize_repo(&cfg).unwrap();
+    assert_eq!(files.len(), 1);
+    let expected = root.join("keep.cpp").to_string_lossy().replace('\\', "/");
+    // Outside cwd with no enclosing .git root, glob rel_path falls back to the full path.
+    assert_eq!(files[0].rel_path.replace('\\', "/"), expected);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_symlinked_dir_broken_link_and_symlinked_cwd() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("real");
+    create_file(&root, "real_dir/a.cpp", "a");
+    create_file(&root, "build/built_test.cpp", "built");
+    create_file(&root, "build/keep_test.cpp", "keep");
+
+    std::os::unix::fs::symlink(root.join("real_dir"), root.join("watchlist_link_dir")).unwrap();
+    std::os::unix::fs::symlink(root.join("missing_target"), root.join("watchlist_broken.cpp"))
+        .unwrap();
+
+    let (h1, _) = run_cli(&root, &["--no-config", "**/*watchlist*/"]);
+    assert_exact_set(
+        "symlinked dir skipped",
+        "follow_links(false) prevents descending into symlinked dir matching '*watchlist*'",
+        h1,
+        &[],
+    );
+    let (h2, _) = run_cli(&root, &["--no-config", "**/*watchlist*"]);
+    assert_exact_set(
+        "broken symlink skipped",
+        "dangling symlink matching '*watchlist*' is ignored without error",
+        h2,
+        &[],
+    );
+
+    let link_cwd = dir.path().join("link_cwd");
+    std::os::unix::fs::symlink(&root, &link_cwd).unwrap();
+    let (h3, _) = run_cli(&link_cwd, &["--no-config", "build/**/*_test.cpp"]);
+    assert_exact_set(
+        "symlinked cwd respects default ignore",
+        "canonical cwd fallback ensures 'build/**' still ignores files when run via a symlinked cwd",
+        h3,
+        &[],
     );
 }
 
@@ -1579,29 +2359,44 @@ fn test_glob_case_sensitivity() {
     create_file(root, "watchlist.go", "lower");
     create_file(root, "Watchlist.go", "upper");
 
-    let output = Command::cargo_bin("yek")
-        .expect("yek binary not found")
-        .current_dir(root)
-        .args(["--no-config", "**/*watchlist*"])
-        .output()
-        .expect("failed to execute yek");
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
+    let (headers, _) = run_cli(root, &["--no-config", "**/*watchlist*"]);
     assert_exact_set(
         "case sensitivity",
         "matches lowercase 'watchlist.go' and prevents matching uppercase 'Watchlist.go'",
-        extract_cli_headers(&stdout),
+        headers,
         &["watchlist.go"],
     );
 }
 
 #[test]
-fn test_invalid_include_glob_returns_error() {
+fn test_invalid_include_and_ignore_globs_return_error_without_panic() {
     let dir = TempDir::new().unwrap();
-    let cfg = YekConfig {
+
+    // Unclosed character class in include glob must return Err even when walk_root is empty.
+    let cfg_inc = YekConfig {
         input_paths: vec![format!("{}/[unclosed.cpp", dir.path().display())],
         stream: true,
         ..YekConfig::default()
     };
-    assert!(serialize_repo(&cfg).is_err());
+    assert!(serialize_repo(&cfg_inc).is_err());
+
+    // Unclosed brace alternation in ignore_patterns must fail validate() and serialize_repo() without panicking.
+    let cfg_ign_bad = YekConfig {
+        input_paths: vec![dir.path().to_string_lossy().to_string()],
+        ignore_patterns: vec!["*.{cpp,h".to_string()],
+        stream: true,
+        ..YekConfig::default()
+    };
+    assert!(cfg_ign_bad.validate().is_err());
+    assert!(serialize_repo(&cfg_ign_bad).is_err());
+
+    // globset accepts `a**b` even though glob::Pattern rejects it; validate() and serialize_repo() must agree.
+    let cfg_ign_globstar = YekConfig {
+        input_paths: vec![dir.path().to_string_lossy().to_string()],
+        ignore_patterns: vec!["a**b".to_string()],
+        stream: true,
+        ..YekConfig::default()
+    };
+    assert!(cfg_ign_globstar.validate().is_ok());
+    assert!(serialize_repo(&cfg_ign_globstar).is_ok());
 }

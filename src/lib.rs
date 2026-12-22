@@ -27,8 +27,6 @@ pub mod tree;
 
 use config::YekConfig;
 use models::ProcessedFile;
-use parallel::process_files_parallel;
-use priority::{compute_recentness_boost};
 use tree::generate_tree;
 
 // Add a static BPE encoder for reuse
@@ -75,10 +73,20 @@ pub fn has_shebang(path: &Path) -> bool {
     if let Ok(mut file) = std::fs::File::open(path) {
         let mut buf = [0u8; 2];
         if file.read_exact(&mut buf).is_ok() {
-            return &buf == b"#!" ;
+            return &buf == b"#!";
         }
     }
     false
+}
+
+/// Check if already-read bytes begin with a shebang on a non-default-binary path.
+pub(crate) fn has_shebang_bytes(content: &[u8], path: &Path) -> bool {
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        if crate::defaults::BINARY_FILE_EXTENSIONS.contains(&ext) {
+            return false;
+        }
+    }
+    content.starts_with(b"#!")
 }
 
 /// Main entrypoint for serialization, used by CLI and tests
@@ -101,27 +109,35 @@ pub fn serialize_repo(config: &YekConfig) -> Result<(String, Vec<ProcessedFile>)
         }
     }
 
-    // Gather commit times from each input path that is a directory
+    // Gather commit times from each input path that is a directory (or glob walk root)
+    let current_dir = std::env::current_dir().unwrap_or_else(|_| Path::new(".").to_path_buf());
+    let norm_cwd = parallel::lexically_normalize(&current_dir);
+    let real_fs = repository::RealFileSystem;
     let combined_commit_times = config
         .input_paths
         .par_iter()
         .filter_map(|path_str| {
-            let repo_path = Path::new(path_str);
-            if repo_path.is_dir() {
-                priority::get_recent_commit_times_git2(
-                    repo_path,
-                    config.max_git_depth.try_into().unwrap_or(0),
-                )
+            let path = Path::new(path_str);
+            let resolved = parallel::resolve_walk_root(path, &norm_cwd);
+            let repo_path = if resolved.is_dir() {
+                resolved
+            } else if !resolved.is_file() && parallel::is_glob_pattern(path_str) {
+                let (_, walk_root) = parallel::parse_glob_with_fs(path_str, &real_fs, &norm_cwd);
+                if walk_root.is_dir() {
+                    walk_root
+                } else {
+                    return None;
+                }
             } else {
-                None
-            }
+                return None;
+            };
+            priority::get_recent_commit_times_git2(
+                &repo_path,
+                config.max_git_depth.try_into().unwrap_or(0),
+            )
         })
         .flatten()
         .collect::<HashMap<String, u64>>();
-
-    // Compute a recentness-based boost
-    let recentness_boost =
-        compute_recentness_boost(&combined_commit_times, config.git_boost_max.unwrap_or(100));
 
     // Process files in parallel for each input path
     let merged_files = config
@@ -129,7 +145,7 @@ pub fn serialize_repo(config: &YekConfig) -> Result<(String, Vec<ProcessedFile>)
         .par_iter()
         .map(|path_str| {
             let path = Path::new(path_str);
-            process_files_parallel(path, config, &recentness_boost)
+            parallel::process_files_parallel_with_commit_times(path, config, &combined_commit_times)
         })
         .collect::<Result<Vec<Vec<ProcessedFile>>>>()?
         .into_iter()

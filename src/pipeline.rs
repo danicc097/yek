@@ -2,13 +2,15 @@ use crate::{
     models::{
         InputConfig, OutputConfig, ProcessedFile, ProcessingConfig, ProcessingStats, RepositoryInfo,
     },
+    parallel::{
+        find_common_base, is_glob_pattern, lexically_normalize, parse_glob_with_fs,
+        resolve_ignore_roots, resolve_walk_root, IgnoreChain, PathPatternMatcher,
+    },
     repository::{FileSystem, RepositoryFactory},
 };
 use anyhow::{anyhow, Result};
-use glob;
 use std::{
-    collections::HashMap,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Instant,
 };
@@ -81,31 +83,25 @@ impl ProcessingStage for FileDiscoveryStage {
         _files: Vec<ProcessedFile>,
         context: &ProcessingContext,
     ) -> Result<Vec<ProcessedFile>> {
-        // eprintln!("DEBUG: FileDiscoveryStage::process called");
         let start_time = Instant::now();
         let mut discovered_files = Vec::new();
 
-        // Calculate optimal base directory for mixed inputs
-        let base_dir = self.calculate_base_directory(&context.input_config.input_paths)?;
-        // eprintln!("DEBUG: Base directory calculated: {}", base_dir.display());
+        let current_dir = std::env::current_dir().unwrap_or_else(|_| Path::new(".").to_path_buf());
+        let norm_cwd = lexically_normalize(&current_dir);
 
-        // Create repository info for the base directory
+        let base_dir =
+            self.calculate_base_directory(&context.input_config.input_paths, context, &norm_cwd);
+
         let repo_info = self
             .repository_factory
             .create_repository_info(&base_dir, &context.input_config)?;
 
-        // Process all inputs with the same repository context
         for input_path in &context.input_config.input_paths {
             let path = Path::new(input_path);
-            // eprintln!("DEBUG: Processing input path: {}", path.display());
-
-            // Discover files in this path
-            let files = self.discover_files_in_path(path, &repo_info, context)?;
-            // eprintln!("DEBUG: Found {} files for path: {}", files.len(), path.display());
+            let files = self.discover_files_in_path(path, &repo_info, context, &norm_cwd)?;
             discovered_files.extend(files);
         }
 
-        // Update stats
         if let Ok(mut stats) = context.stats.lock() {
             stats.processing_time_ms += start_time.elapsed().as_millis();
             stats.files_processed = discovered_files.len();
@@ -121,145 +117,71 @@ impl ProcessingStage for FileDiscoveryStage {
 
 impl FileDiscoveryStage {
     /// Calculate the optimal base directory for mixed inputs
-    fn calculate_base_directory(&self, input_paths: &[String]) -> Result<std::path::PathBuf> {
+    fn calculate_base_directory(
+        &self,
+        input_paths: &[String],
+        context: &ProcessingContext,
+        norm_cwd: &Path,
+    ) -> PathBuf {
         if input_paths.is_empty() {
-            return Ok(std::env::current_dir().unwrap_or_else(|_| Path::new(".").to_path_buf()));
+            return norm_cwd.to_path_buf();
         }
 
-        // Convert all paths to absolute paths for comparison, handling glob patterns
-        let mut absolute_paths = Vec::new();
-        for path_str in input_paths {
-            let path = Path::new(path_str);
+        let resolved_bases: Vec<PathBuf> = input_paths
+            .iter()
+            .map(|path_str| {
+                let path = Path::new(path_str);
+                let resolved = resolve_walk_root(path, norm_cwd);
 
-            // For glob patterns, extract the directory part
-            let actual_path =
-                if path_str.contains('*') || path_str.contains('?') || path_str.contains('[') {
-                    // This is a glob pattern, extract the directory part
-                    if let Some(parent) = path.parent() {
-                        if parent == Path::new("") {
-                            // Pattern like "*.txt" - use current directory
-                            std::env::current_dir().unwrap_or_else(|_| Path::new(".").to_path_buf())
-                        } else {
-                            // Pattern like "src/*.txt" - use the parent directory
-                            if parent.is_absolute() {
-                                parent.to_path_buf()
-                            } else {
-                                std::env::current_dir()
-                                    .unwrap_or_else(|_| Path::new(".").to_path_buf())
-                                    .join(parent)
-                            }
-                        }
-                    } else {
-                        // Pattern with no directory part - use current directory
-                        std::env::current_dir().unwrap_or_else(|_| Path::new(".").to_path_buf())
-                    }
-                } else {
-                    // Regular path
-                    if path.is_absolute() {
-                        path.to_path_buf()
-                    } else {
-                        std::env::current_dir()
-                            .unwrap_or_else(|_| Path::new(".").to_path_buf())
-                            .join(path)
-                    }
-                };
-            absolute_paths.push(actual_path);
-        }
-
-        // Check if all paths are files (not directories)
-        let all_files = absolute_paths.iter().all(|path| {
-            // Check if the path exists and is a file, or if it doesn't exist but has a file extension
-            path.exists() && path.is_file() || (!path.exists() && path.extension().is_some())
-        });
-
-        // If all paths are files, use the parent directory of the first file as the base
-        if all_files && !absolute_paths.is_empty() {
-            let first_file = &absolute_paths[0];
-            if let Some(parent) = first_file.parent() {
-                return Ok(parent.to_path_buf());
-            }
-        }
-
-        // Find the common base directory
-        let first_path = &absolute_paths[0];
-        let mut common_base = first_path.as_path();
-
-        for path in &absolute_paths[1..] {
-            common_base = self.find_common_base(common_base, path);
-        }
-
-        Ok(common_base.to_path_buf())
-    }
-
-    /// Find the common base directory between two paths
-    fn find_common_base<'a>(&self, path1: &'a Path, path2: &'a Path) -> &'a Path {
-        let ancestors1 = path1.ancestors().collect::<Vec<_>>();
-        let ancestors2 = path2.ancestors().collect::<Vec<_>>();
-
-        // Find the last common ancestor
-        for (a, b) in ancestors1.iter().zip(ancestors2.iter()) {
-            if a != b {
-                // Return the parent of the first mismatch
-                return ancestors1
-                    .iter()
-                    .position(|&x| x == *a)
-                    .and_then(|pos| ancestors1.get(pos + 1))
-                    .copied()
-                    .unwrap_or_else(|| Path::new("."));
-            }
-        }
-
-        // If one path is a parent of the other, return the shorter one
-        if ancestors1.len() <= ancestors2.len() {
-            path1
-        } else {
-            path2
-        }
-    }
-
-    /// Expand glob patterns into concrete paths
-    fn expand_globs(&self, path: &Path) -> Result<Vec<std::path::PathBuf>> {
-        let mut expanded_paths = Vec::new();
-        let path_str = path.to_string_lossy();
-
-        // Check if the path contains glob patterns
-        // eprintln!("DEBUG: Checking path for glob patterns: {}", path_str);
-        if path_str.contains('*') || path_str.contains('?') || path_str.contains('[') {
-            // eprintln!("DEBUG: Found glob pattern, expanding: {}", path_str);
-            // Expand glob pattern
-            for entry in glob::glob(&path_str)? {
-                match entry {
-                    Ok(expanded_path) => {
-                        // eprintln!("DEBUG: Found glob match: {}", expanded_path.display());
-                        // Convert to absolute path to ensure consistency
-                        let absolute_path = if expanded_path.is_absolute() {
-                            expanded_path
-                        } else {
-                            std::env::current_dir()
-                                .unwrap_or_else(|_| Path::new(".").to_path_buf())
-                                .join(expanded_path)
-                        };
-                        expanded_paths.push(absolute_path);
-                    }
-                    Err(e) => {
-                        // Log the error but continue with other matches
-                        eprintln!("Warning: Glob pattern error for '{}': {}", path_str, e);
-                    }
+                if context.file_system.is_file(&resolved) {
+                    return resolved
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .unwrap_or(Path::new("."))
+                        .to_path_buf();
                 }
-            }
-        } else {
-            // No glob patterns, use the path as-is, converting to absolute
-            let absolute_path = if path.is_absolute() {
-                path.to_path_buf()
-            } else {
-                std::env::current_dir()
-                    .unwrap_or_else(|_| Path::new(".").to_path_buf())
-                    .join(path)
-            };
-            expanded_paths.push(absolute_path);
-        }
+                if context.file_system.is_directory(&resolved) {
+                    return resolved;
+                }
+                if is_glob_pattern(path_str) {
+                    let (_, walk_root) =
+                        parse_glob_with_fs(path_str, &*context.file_system, norm_cwd);
+                    if walk_root.starts_with(norm_cwd) {
+                        return norm_cwd.to_path_buf();
+                    }
+                    return walk_root;
+                }
+                resolved
+            })
+            .collect();
 
-        Ok(expanded_paths)
+        resolved_bases
+            .into_iter()
+            .reduce(|acc, p| find_common_base(&acc, &p))
+            .unwrap_or_else(|| norm_cwd.to_path_buf())
+    }
+
+    fn build_ignore_chain(
+        &self,
+        path: &Path,
+        is_dir: bool,
+        context: &ProcessingContext,
+        norm_cwd: &Path,
+    ) -> Result<IgnoreChain> {
+        let (pattern_root, gitignore_root) =
+            resolve_ignore_roots(path, is_dir, norm_cwd, &*context.file_system);
+        let patterns: Vec<String> = context
+            .input_config
+            .ignore_patterns
+            .iter()
+            .map(|p| p.to_string())
+            .collect();
+        IgnoreChain::new(
+            pattern_root,
+            gitignore_root,
+            &patterns,
+            Arc::clone(&context.file_system),
+        )
     }
 
     fn discover_files_in_path(
@@ -267,33 +189,44 @@ impl FileDiscoveryStage {
         path: &Path,
         repo_info: &RepositoryInfo,
         context: &ProcessingContext,
+        norm_cwd: &Path,
     ) -> Result<Vec<ProcessedFile>> {
-        // eprintln!("DEBUG: discover_files_in_path called with: {}", path.display());
         let mut files = Vec::new();
+        let path_str = path.to_string_lossy();
+        let resolved = resolve_walk_root(path, norm_cwd);
 
-        // First, expand glob patterns
-        let expanded_paths = self.expand_globs(path)?;
-
-        for expanded_path in expanded_paths {
-            // eprintln!("DEBUG: Processing expanded path: {}", expanded_path.display());
-            // eprintln!("DEBUG: is_file: {}, is_directory: {}", context.file_system.is_file(&expanded_path), context.file_system.is_directory(&expanded_path));
-            if context.file_system.is_file(&expanded_path) {
-                // Single file
-                // eprintln!("DEBUG: Processing single file: {}", expanded_path.display());
-                if let Ok(processed_file) =
-                    self.process_single_file(&expanded_path, repo_info, context)
-                {
-                    // eprintln!("DEBUG: Successfully processed file: {} with content length: {}", processed_file.rel_path, processed_file.content.len());
-                    files.push(processed_file);
-                } else {
-                    // eprintln!("DEBUG: Failed to process file: {}", expanded_path.display());
-                }
-            } else if context.file_system.is_directory(&expanded_path) {
-                // Directory - walk recursively
-                // eprintln!("DEBUG: Processing directory: {}", expanded_path.display());
-                self.walk_directory(&expanded_path, repo_info, context, &mut files)?;
-            } else {
-                // eprintln!("DEBUG: Path is neither file nor directory: {}", expanded_path.display());
+        // Treat existing literal files/directories literally before glob parsing.
+        if context.file_system.is_file(&resolved) {
+            let ignore_chain = self.build_ignore_chain(&resolved, false, context, norm_cwd)?;
+            if let Ok(processed_file) =
+                self.process_single_file(&resolved, repo_info, context, &ignore_chain)
+            {
+                files.push(processed_file);
+            }
+        } else if context.file_system.is_directory(&resolved) {
+            let ignore_chain = self.build_ignore_chain(&resolved, true, context, norm_cwd)?;
+            self.walk_directory(
+                &resolved,
+                repo_info,
+                context,
+                &ignore_chain,
+                None,
+                &mut files,
+            )?;
+        } else if is_glob_pattern(&path_str) {
+            let (parsed, walk_root) =
+                parse_glob_with_fs(&path_str, &*context.file_system, norm_cwd);
+            let include_matcher = PathPatternMatcher::from_include_glob(&parsed, &walk_root)?;
+            if context.file_system.is_directory(&walk_root) {
+                let ignore_chain = self.build_ignore_chain(&walk_root, true, context, norm_cwd)?;
+                self.walk_directory(
+                    &walk_root,
+                    repo_info,
+                    context,
+                    &ignore_chain,
+                    Some(&include_matcher),
+                    &mut files,
+                )?;
             }
         }
 
@@ -305,56 +238,27 @@ impl FileDiscoveryStage {
         file_path: &Path,
         repo_info: &RepositoryInfo,
         context: &ProcessingContext,
+        ignore_chain: &IgnoreChain,
     ) -> Result<ProcessedFile> {
-        // eprintln!("DEBUG: process_single_file called for: {}", file_path.display());
-        // Check if file should be ignored
-        if self.should_ignore_file(file_path, context) {
-            // eprintln!("DEBUG: File ignored: {}", file_path.display());
+        if self.should_ignore_file(file_path, context, ignore_chain) {
             return Err(anyhow!("File ignored: {}", file_path.display()));
         }
 
-        // Read file content
-        // eprintln!("DEBUG: Reading file content for: {}", file_path.display());
-        let content = match crate::repository::convenience::read_file_content_safe(
-            file_path,
-            &*context.file_system,
-        ) {
-            Ok(content) => {
-                // eprintln!("DEBUG: Successfully read file content, length: {}", content.len());
-                content
-            }
-            Err(e) => {
-                // eprintln!("DEBUG: Failed to read file content: {}", e);
-                return Err(anyhow!(
-                    "Failed to read file '{}': {}",
-                    file_path.display(),
-                    e
-                ));
-            }
-        };
+        let content =
+            crate::repository::convenience::read_file_content_safe(file_path, &*context.file_system)
+                .map_err(|e| anyhow!("Failed to read file '{}': {}", file_path.display(), e))?;
 
-        // Create processed file
-        // eprintln!("DEBUG: Creating relative path for: {} with base: {}", file_path.display(), repo_info.root_path.display());
-        let rel_path = match crate::repository::convenience::get_relative_path(
-            file_path,
-            &repo_info.root_path,
-        ) {
-            Ok(path) => {
-                let rel_path_str = path.to_string_lossy().to_string();
-                // eprintln!("DEBUG: Successfully created relative path: {}", rel_path_str);
-                rel_path_str
-            }
-            Err(e) => {
-                // eprintln!("DEBUG: Failed to create relative path: {}", e);
-                return Err(anyhow!(
-                    "Failed to create relative path for '{}': {}",
-                    file_path.display(),
-                    e
-                ));
-            }
-        };
+        let rel_path =
+            crate::repository::convenience::get_relative_path(file_path, &repo_info.root_path)
+                .map(|p| p.to_string_lossy().to_string())
+                .map_err(|e| {
+                    anyhow!(
+                        "Failed to create relative path for '{}': {}",
+                        file_path.display(),
+                        e
+                    )
+                })?;
 
-        // Calculate priority
         let priority = self.calculate_priority(&rel_path, repo_info, context);
 
         let (final_content, is_trimmed) = if context.output_config.peek {
@@ -368,163 +272,26 @@ impl FileDiscoveryStage {
         Ok(file)
     }
 
-    fn should_ignore_file(&self, path: &Path, context: &ProcessingContext) -> bool {
-        // First check shebang - shebang files are never ignored!
-        if crate::has_shebang(path) {
-            return false;
-        }
-
-        let _path_str = path.to_string_lossy();
-        let _file_name = path.file_name().unwrap_or_default().to_string_lossy();
-        // eprintln!("DEBUG: path_str: {}, file_name: {}", path_str, file_name);
-
-        // First check binary extensions - these always take precedence
-        let is_binary = path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .map(|ext| context.input_config.binary_extensions.contains(ext))
-            .unwrap_or(false);
-
-        if is_binary {
-            // eprintln!("DEBUG: File ignored due to binary extension");
+    fn should_ignore_file(
+        &self,
+        path: &Path,
+        context: &ProcessingContext,
+        ignore_chain: &IgnoreChain,
+    ) -> bool {
+        if ignore_chain.is_ignored(path, false) {
             return true;
         }
 
-        // Check if file should be ignored by .gitignore files
-        let ignored_by_gitignore = self.is_ignored_by_gitignore(path, context);
-        // eprintln!("DEBUG: ignored_by_gitignore: {}", ignored_by_gitignore);
-
-        // Check if file should be ignored by default patterns (like LICENSE)
-        let ignored_by_default = self.is_ignored_by_default_patterns(path, context);
-        // eprintln!("DEBUG: ignored_by_default: {}", ignored_by_default);
-
-        // Check if file is allowlisted by any source (.gitignore or config)
-        let allowlisted = self.is_allowlisted(path, context);
-        // eprintln!("DEBUG: allowlisted: {}", allowlisted);
-
-        // A file is ignored if it's ignored by any source AND not allowlisted
-
-        // eprintln!("DEBUG: final should_ignore: {}", should_ignore);
-
-        (ignored_by_gitignore || ignored_by_default) && !allowlisted
-    }
-
-    /// Check if a file should be ignored by default patterns (like LICENSE)
-    fn is_ignored_by_default_patterns(&self, path: &Path, context: &ProcessingContext) -> bool {
-        let path_str = path.to_string_lossy();
-        let file_name = path.file_name().unwrap_or_default().to_string_lossy();
-
-        // Get the relative path from the repository root
-        let rel_path = match path.strip_prefix(&context.repository_info.root_path) {
-            Ok(rel_path) => rel_path.to_string_lossy().to_string(),
-            Err(_) => path_str.to_string(), // Fallback to full path if we can't make it relative
-        };
-
-        // Check default ignore patterns (these are built into the config)
-        for pattern in &context.input_config.ignore_patterns {
-            let pattern_str = pattern.as_str();
-            // Skip allowlist patterns (starting with !) for default pattern matching
-            if !pattern_str.starts_with('!') {
-                let matches_path = pattern.matches(&path_str)
-                    || pattern.matches(&file_name)
-                    || pattern.matches(&rel_path);
-                if matches_path {
-                    // eprintln!("DEBUG: File ignored by default pattern: {} (matched path: {})", pattern_str, rel_path);
+        if let Some(ext) = path.extension().and_then(|ext| ext.to_str()) {
+            if context.input_config.binary_extensions.contains(ext) {
+                if crate::defaults::BINARY_FILE_EXTENSIONS.contains(&ext) {
                     return true;
                 }
+                return !crate::has_shebang(path);
             }
         }
 
         false
-    }
-
-    /// Check if a file is allowlisted by any source (.gitignore or config patterns)
-    fn is_allowlisted(&self, path: &Path, context: &ProcessingContext) -> bool {
-        let path_str = path.to_string_lossy();
-        let file_name = path.file_name().unwrap_or_default().to_string_lossy();
-        // eprintln!("DEBUG: Checking if file is allowlisted: {}", path_str);
-
-        // Check allowlist patterns from config
-        for pattern in &context.input_config.ignore_patterns {
-            let pattern_str = pattern.as_str();
-            if pattern_str.starts_with('!') {
-                let matches_path = pattern.matches(&path_str) || pattern.matches(&file_name);
-                // eprintln!("DEBUG: Checking config allowlist pattern: {} against {} -> {}", pattern_str, path_str, matches_path);
-                if matches_path {
-                    // eprintln!("DEBUG: File allowlisted by config pattern: {}", pattern_str);
-                    return true;
-                }
-            }
-        }
-
-        // Check allowlist patterns from .gitignore
-        let root_path = &context.repository_info.root_path;
-        // eprintln!("DEBUG: Checking .gitignore in: {}", root_path.display());
-
-        // Manual .gitignore parsing for allowlist patterns
-        let gitignore_path = root_path.join(".gitignore");
-        if gitignore_path.exists() {
-            // eprintln!("DEBUG: .gitignore file exists at: {}", gitignore_path.display());
-            if let Ok(contents) = std::fs::read_to_string(&gitignore_path) {
-                // eprintln!("DEBUG: .gitignore contents: {:?}", contents);
-
-                // Parse .gitignore manually for allowlist patterns
-                for line in contents.lines() {
-                    let line = line.trim();
-                    if line.starts_with('!') && !line.starts_with("!#") {
-                        let pattern = &line[1..]; // Remove the '!' prefix
-                                                  // eprintln!("DEBUG: Found allowlist pattern in .gitignore: {}", pattern);
-
-                        // Check if this pattern matches our file
-                        let path_str = path.to_string_lossy();
-                        let file_name = path.file_name().unwrap_or_default().to_string_lossy();
-
-                        // Simple pattern matching (basic glob support)
-                        if Self::matches_pattern(pattern, &path_str)
-                            || Self::matches_pattern(pattern, &file_name)
-                        {
-                            // eprintln!("DEBUG: File allowlisted by .gitignore pattern: {}", pattern);
-                            return true;
-                        }
-                    }
-                }
-            } else {
-                // eprintln!("DEBUG: Failed to read .gitignore file");
-            }
-        } else {
-            // eprintln!("DEBUG: .gitignore file does not exist");
-        }
-
-        false
-    }
-
-    /// Check if a file should be ignored based on .gitignore files
-    fn is_ignored_by_gitignore(&self, path: &Path, context: &ProcessingContext) -> bool {
-        let root_path = &context.repository_info.root_path;
-        // eprintln!("DEBUG: Checking .gitignore for: {} (root: {})", path.display(), root_path.display());
-
-        // Create a gitignore matcher for the root directory
-        let (gi, error) = ignore::gitignore::Gitignore::new(root_path);
-
-        if let Some(_e) = error {
-            // eprintln!("DEBUG: Failed to create gitignore matcher: {}", e);
-            return false;
-        }
-
-        // Get the relative path from root to the file
-        match path.strip_prefix(root_path) {
-            Ok(rel_path) => {
-                // eprintln!("DEBUG: Relative path: {}", rel_path.display());
-                let matched = gi.matched(rel_path, false);
-
-                // eprintln!("DEBUG: .gitignore matched: {:?}, is_ignore: {}", matched, should_ignore);
-                matched.is_ignore()
-            }
-            Err(_) => {
-                // eprintln!("DEBUG: Could not make path relative: {} relative to {}", path.display(), root_path.display());
-                false
-            }
-        }
     }
 
     fn calculate_priority(
@@ -535,7 +302,6 @@ impl FileDiscoveryStage {
     ) -> i32 {
         let mut priority = 0;
 
-        // Apply priority rules
         for rule in &context.processing_config.priority_rules {
             if let Ok(regex) = regex::Regex::new(&rule.pattern) {
                 if regex.is_match(rel_path) {
@@ -544,7 +310,6 @@ impl FileDiscoveryStage {
             }
         }
 
-        // Apply git boost if available
         if let Some(commit_time) = repo_info.commit_times.get(rel_path) {
             let max_boost = context.input_config.git_boost_max.unwrap_or(100);
             let boost = self.calculate_git_boost(*commit_time, &repo_info.commit_times, max_boost);
@@ -557,7 +322,7 @@ impl FileDiscoveryStage {
     fn calculate_git_boost(
         &self,
         file_time: u64,
-        all_times: &HashMap<String, u64>,
+        all_times: &std::collections::HashMap<String, u64>,
         max_boost: i32,
     ) -> i32 {
         if all_times.is_empty() {
@@ -569,7 +334,7 @@ impl FileDiscoveryStage {
         let max_time = times.iter().max().map_or(file_time, |&&t| t);
 
         if max_time == min_time {
-            return 0; // All files have same timestamp
+            return 0;
         }
 
         let normalized = (file_time - min_time) as f64 / (max_time - min_time) as f64;
@@ -581,19 +346,42 @@ impl FileDiscoveryStage {
         dir_path: &Path,
         repo_info: &RepositoryInfo,
         context: &ProcessingContext,
+        ignore_chain: &IgnoreChain,
+        include_matcher: Option<&PathPatternMatcher>,
         files: &mut Vec<ProcessedFile>,
     ) -> Result<()> {
         let entries = context.file_system.read_directory(dir_path)?;
 
-        for entry in entries {
-            let entry_path = &entry;
+        for entry_path in entries {
+            if context.file_system.is_symlink(&entry_path) {
+                continue;
+            }
+            if let Some(name) = entry_path.file_name() {
+                if name == ".git" || name == ".gitignore" {
+                    continue;
+                }
+            }
 
-            if context.file_system.is_directory(entry_path) {
-                // Recurse into subdirectory
-                self.walk_directory(entry_path, repo_info, context, files)?;
-            } else if context.file_system.is_file(entry_path) {
-                // Process file
-                if let Ok(processed_file) = self.process_single_file(entry_path, repo_info, context)
+            if context.file_system.is_directory(&entry_path) {
+                if ignore_chain.can_prune_dir(&entry_path) {
+                    continue;
+                }
+                self.walk_directory(
+                    &entry_path,
+                    repo_info,
+                    context,
+                    ignore_chain,
+                    include_matcher,
+                    files,
+                )?;
+            } else if context.file_system.is_file(&entry_path) {
+                if let Some(matcher) = include_matcher {
+                    if !matcher.is_match(&entry_path, false) {
+                        continue;
+                    }
+                }
+                if let Ok(processed_file) =
+                    self.process_single_file(&entry_path, repo_info, context, ignore_chain)
                 {
                     files.push(processed_file);
                 }
@@ -601,31 +389,6 @@ impl FileDiscoveryStage {
         }
 
         Ok(())
-    }
-
-    /// Simple pattern matching for .gitignore patterns
-    fn matches_pattern(pattern: &str, text: &str) -> bool {
-        // Handle exact matches
-        if pattern == text {
-            return true;
-        }
-
-        // Handle simple glob patterns
-        if pattern.contains('*') {
-            // Simple wildcard matching
-            let pattern_parts: Vec<&str> = pattern.split('*').collect();
-            if pattern_parts.len() == 2 {
-                let (prefix, suffix) = (pattern_parts[0], pattern_parts[1]);
-                return text.starts_with(prefix) && text.ends_with(suffix);
-            }
-        }
-
-        // Handle patterns ending with /
-        if pattern.ends_with('/') && text.starts_with(pattern) {
-            return true;
-        }
-
-        false
     }
 }
 
@@ -651,7 +414,6 @@ impl ProcessingStage for ContentFilteringStage {
             }
         }
 
-        // Update stats
         if let Ok(mut stats) = context.stats.lock() {
             stats.processing_time_ms += start_time.elapsed().as_millis();
             stats.files_skipped = skipped_count;
@@ -667,7 +429,6 @@ impl ProcessingStage for ContentFilteringStage {
 
 impl ContentFilteringStage {
     fn should_include_file(&self, file: &mut ProcessedFile, context: &ProcessingContext) -> bool {
-        // Check size limits
         if context.output_config.token_mode {
             let token_count = file.get_token_count();
             if let Some(limit) = &context.output_config.token_limit {
@@ -677,12 +438,9 @@ impl ContentFilteringStage {
                     }
                 }
             }
-        } else {
-            // Byte-based limit
-            if let Ok(limit) = context.output_config.max_size.parse::<bytesize::ByteSize>() {
-                if file.size_bytes > limit.as_u64() as usize {
-                    return false;
-                }
+        } else if let Ok(limit) = context.output_config.max_size.parse::<bytesize::ByteSize>() {
+            if file.size_bytes > limit.as_u64() as usize {
+                return false;
             }
         }
 
@@ -707,7 +465,6 @@ impl ProcessingStage for OutputFormattingStage {
             formatted_files.push(file);
         }
 
-        // Update stats
         if let Ok(mut stats) = context.stats.lock() {
             stats.processing_time_ms += start_time.elapsed().as_millis();
         }
@@ -722,12 +479,9 @@ impl ProcessingStage for OutputFormattingStage {
 
 impl OutputFormattingStage {
     fn apply_formatting(&self, file: &mut ProcessedFile, context: &ProcessingContext) {
-        // Apply line numbers if requested
         if context.output_config.line_numbers {
             file.content = self.add_line_numbers(&file.content);
         }
-
-        // Token counting is handled lazily in the ProcessedFile model
     }
 
     fn add_line_numbers(&self, content: &str) -> String {
@@ -776,7 +530,6 @@ impl ProcessingPipeline {
             files = stage.process(files, &self.context)?;
         }
 
-        // Final sorting by priority and file_index
         files.sort_by(|a, b| {
             a.priority
                 .cmp(&b.priority)

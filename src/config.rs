@@ -442,11 +442,17 @@ impl YekConfig {
             self.ensure_output_dir()?;
         }
 
-        // Validate ignore patterns
+        // Validate ignore patterns using GitignoreBuilder (globset) to match runtime semantics
+        let mut ignore_builder = ignore::gitignore::GitignoreBuilder::new(".");
+        ignore_builder.allow_unclosed_class(false);
         for pattern in &self.ignore_patterns {
-            glob::Pattern::new(pattern)
+            ignore_builder
+                .add_line(None, pattern)
                 .map_err(|e| anyhow!("ignore_patterns: Invalid pattern '{}': {}", pattern, e))?;
         }
+        ignore_builder
+            .build()
+            .map_err(|e| anyhow!("ignore_patterns: Invalid pattern: {}", e))?;
 
         // Validate priority rules
         for rule in &self.priority_rules {
