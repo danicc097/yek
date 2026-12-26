@@ -36,31 +36,31 @@ fn build_fixture() -> TempDir {
         // Root-level files
         "root.cpp",
         "root_test.cpp",
-        "watchlist.go",
-        "my_watchlist",
-        "my_watchlist_item.go",
+        "readlist.go",
+        "my_readlist",
+        "my_readlist_item.go",
         "file1.cpp",
         "file2.cpp",
         "file3.cpp",
         "file10.cpp",
         "fileA.cpp",
-        ".watchlist",
+        ".readlist",
         // Filenames starting with gitignore special chars ('!' = negation, '#' = comment)
         "!important.cpp",
         "#temp.txt",
         // Exact filename with no prefix/suffix, inside a non-matching parent dir
-        "exact/watchlist",
-        // Watchlist directories (nested and non-matching children)
-        "watchlist/helper.go",
-        "watchlist/watchlist.go",
-        "watchlist/nested/deep.go",
-        "my_watchlist_dir/inside.cpp",
-        "a/watchlist_outer/other.go",
-        "a/watchlist_outer/nested_dir/wl_test.cpp",
-        "a/watchlist_outer/watchlist_inner/deep_file.go",
-        "a/my_watchlist/suffix_dir.go",
-        "a/watchlist_prefix/prefix_dir.go",
-        "a/b/c/watchlist_deep_test.cpp",
+        "exact/readlist",
+        // readlist directories (nested and non-matching children)
+        "readlist/helper.go",
+        "readlist/readlist.go",
+        "readlist/nested/deep.go",
+        "my_readlist_dir/inside.cpp",
+        "a/readlist_outer/other.go",
+        "a/readlist_outer/nested_dir/wl_test.cpp",
+        "a/readlist_outer/readlist_inner/deep_file.go",
+        "a/my_readlist/suffix_dir.go",
+        "a/readlist_prefix/prefix_dir.go",
+        "a/b/c/readlist_deep_test.cpp",
         // Regular source and test files across depths
         "src/main.cpp",
         "src/foo_test.cpp",
@@ -72,9 +72,9 @@ fn build_fixture() -> TempDir {
         "src/file10.cpp",
         "src/sub/bar_test.cpp",
         "src/sub/deep/baz_test.cpp",
-        "src/sub/my_watchlist_view.cpp",
-        "src/sub/my_watchlist",
-        "src/sub/watchlist_store.go",
+        "src/sub/my_readlist_view.cpp",
+        "src/sub/my_readlist",
+        "src/sub/readlist_store.go",
         "src/sub/other.cpp",
         // Directory literally named like a test file
         "src/fake_test.cpp/not_a_test.h",
@@ -104,9 +104,9 @@ fn build_fixture() -> TempDir {
         "a/x/y/b/sub/deep_xyb.cpp",
         "a/x/other.cpp",
         // Directory and file with spaces
-        "my dir/watchlist item.cpp",
+        "my dir/readlist item.cpp",
         // Hidden directory
-        ".hidden/hidden_watchlist.rs",
+        ".hidden/hidden_readlist.rs",
         // Default-ignored directories
         "build/built_test.cpp",
         "build/keep_test.cpp",
@@ -120,16 +120,16 @@ fn build_fixture() -> TempDir {
     }
 
     // Binary files matching glob patterns (must always be skipped)
-    create_bytes(r, "a/watchlist_bin.txt", &[0x00, 0x01, 0x02, 0x03]);
-    create_bytes(r, "a/watchlist.bin", b"fake bin ext");
+    create_bytes(r, "a/readlist_bin.txt", &[0x00, 0x01, 0x02, 0x03]);
+    create_bytes(r, "a/readlist.bin", b"fake bin ext");
 
     // Shebang files (still respect ignore rules consistently with .gitignore)
-    create_file(r, "scripts/run_watchlist.sh", "#!/bin/sh\necho ok\n");
+    create_file(r, "scripts/run_readlist.sh", "#!/bin/sh\necho ok\n");
     create_file(r, "scripts/other.sh", "#!/bin/sh\necho other\n");
 
-    // Symlink matching `*watchlist*` and `*.cpp` (must be skipped because follow_links(false))
+    // Symlink matching `*readlist*` and `*.cpp` (must be skipped because follow_links(false))
     #[cfg(unix)]
-    std::os::unix::fs::symlink(r.join("src/main.cpp"), r.join("watchlist_link.cpp")).unwrap();
+    std::os::unix::fs::symlink(r.join("src/main.cpp"), r.join("readlist_link.cpp")).unwrap();
 
     dir
 }
@@ -215,12 +215,12 @@ fn test_is_glob_pattern_table() {
             meaning: "'*' wildcard -> detected as glob so missing matches do not warn 'does not exist'",
         },
         Case {
-            raw: "**/*watchlist*",
+            raw: "**/*readlist*",
             expected: true,
             meaning: "recursive wildcard file glob -> detected as glob",
         },
         Case {
-            raw: "**/*watchlist*/",
+            raw: "**/*readlist*/",
             expected: true,
             meaning: "recursive wildcard directory glob -> detected as glob",
         },
@@ -263,6 +263,16 @@ fn test_is_glob_pattern_table() {
             raw: "src/{a,{b,c}}.rs",
             expected: true,
             meaning: "nested brace alternation -> detected as glob",
+        },
+        Case {
+            raw: "approot/**/*.{h,cpp}",
+            expected: true,
+            meaning: "concrete dir prefix with recursive brace extension glob -> detected as glob",
+        },
+        Case {
+            raw: "approot/**/{*.h,*.cpp}",
+            expected: true,
+            meaning: "recursive glob with brace alternation over wildcard filenames -> detected as glob",
         },
         Case {
             raw: "src/file{bar}.rs",
@@ -370,37 +380,37 @@ fn test_parse_glob_pattern_table() {
             meaning: "single-segment '*.txt' is anchored to '.' as '/*.txt', preventing nested subdir/*.txt matches",
         },
         Case {
-            raw: "watchlist*",
+            raw: "readlist*",
             walk_root: ".",
-            pattern: "/watchlist*",
+            pattern: "/readlist*",
             is_dir_only: false,
-            meaning: "root-only prefix match on filenames starting with 'watchlist'; prevents nested or prefixed names from matching",
+            meaning: "root-only prefix match on filenames starting with 'readlist'; prevents nested or prefixed names from matching",
         },
         Case {
-            raw: "watchlist*/",
+            raw: "readlist*/",
             walk_root: ".",
-            pattern: "/watchlist*/",
+            pattern: "/readlist*/",
             is_dir_only: true,
-            meaning: "root-only dir prefix match; includes files inside root dirs starting with 'watchlist', prevents standalone files and nested dirs",
+            meaning: "root-only dir prefix match; includes files inside root dirs starting with 'readlist', prevents standalone files and nested dirs",
         },
         Case {
-            raw: "**/*watchlist*",
+            raw: "**/*readlist*",
             walk_root: ".",
-            pattern: "**/*watchlist*",
+            pattern: "**/*readlist*",
             is_dir_only: false,
-            meaning: "recursive substring file glob; matches any file whose name contains 'watchlist' at any depth, prevents unrelated files inside matching dirs",
+            meaning: "recursive substring file glob; matches any file whose name contains 'readlist' at any depth, prevents unrelated files inside matching dirs",
         },
         Case {
-            raw: "**/*watchlist*/",
+            raw: "**/*readlist*/",
             walk_root: ".",
-            pattern: "**/*watchlist*/",
+            pattern: "**/*readlist*/",
             is_dir_only: true,
-            meaning: "recursive substring dir glob; matches all descendants of any dir containing 'watchlist', prevents standalone files from matching",
+            meaning: "recursive substring dir glob; matches all descendants of any dir containing 'readlist', prevents standalone files from matching",
         },
         Case {
-            raw: "**/*watchlist*///",
+            raw: "**/*readlist*///",
             walk_root: ".",
-            pattern: "**/*watchlist*/",
+            pattern: "**/*readlist*/",
             is_dir_only: true,
             meaning: "multiple trailing slashes are normalized to a single '/' while preserving dir-only semantics",
         },
@@ -475,11 +485,11 @@ fn test_parse_glob_pattern_table() {
             meaning: "anchored to concrete dir 'src/gen', matching direct '.cpp' children only (not 'src/gen/sub/*.cpp')",
         },
         Case {
-            raw: "src/*watchlist*/",
+            raw: "src/*readlist*/",
             walk_root: "src",
-            pattern: "/*watchlist*/",
+            pattern: "/*readlist*/",
             is_dir_only: true,
-            meaning: "anchored dir glob inside 'src', matching descendants of direct 'src/*watchlist*/' subdirs only",
+            meaning: "anchored dir glob inside 'src', matching descendants of direct 'src/*readlist*/' subdirs only",
         },
         Case {
             raw: "a/b/**/c/",
@@ -587,6 +597,62 @@ fn test_parse_glob_pattern_table() {
             meaning: "brace alternation spanning slashes stays in the relative pattern rooted at 'src'",
         },
         Case {
+            raw: "approot/**/*.{h,cpp}",
+            walk_root: "approot",
+            pattern: "**/*.{h,cpp}",
+            is_dir_only: false,
+            meaning: "narrows walk_root to 'approot' while keeping recursive brace extension glob relative",
+        },
+        Case {
+            raw: "approot/**/*.cpp",
+            walk_root: "approot",
+            pattern: "**/*.cpp",
+            is_dir_only: false,
+            meaning: "preserves recursive globstar '**' intact instead of collapsing to '*/*'",
+        },
+        Case {
+            raw: "approot/*/*.cpp",
+            walk_root: "approot",
+            pattern: "*/*.cpp",
+            is_dir_only: false,
+            meaning: "single '*' matches exact depth 2 under 'approot/' only, distinct from '**/*.cpp'",
+        },
+        Case {
+            raw: "approot/*.cpp",
+            walk_root: "approot",
+            pattern: "/*.cpp",
+            is_dir_only: false,
+            meaning: "anchors single-segment '*.cpp' to direct children of 'approot/' only",
+        },
+        Case {
+            raw: "approot/*.{h,cpp}",
+            walk_root: "approot",
+            pattern: "/*.{h,cpp}",
+            is_dir_only: false,
+            meaning: "anchors single-segment brace extension glob to direct children of 'approot' only",
+        },
+        Case {
+            raw: "{approot,libs}/**/*.{h,cpp}",
+            walk_root: ".",
+            pattern: "{approot,libs}/**/*.{h,cpp}",
+            is_dir_only: false,
+            meaning: "splits before leading brace dir alternation and keeps recursive brace extension intact",
+        },
+        Case {
+            raw: "approot/{src,tests}/**/*.{h,cpp}",
+            walk_root: "approot",
+            pattern: "{src,tests}/**/*.{h,cpp}",
+            is_dir_only: false,
+            meaning: "narrows walk_root to 'approot' before nested brace dir alternation and recursive extension glob",
+        },
+        Case {
+            raw: "approot/**/{*.h,*.cpp}",
+            walk_root: "approot",
+            pattern: "**/{*.h,*.cpp}",
+            is_dir_only: false,
+            meaning: "narrows walk_root to 'approot' while keeping recursive alternation of wildcard filenames",
+        },
+        Case {
             raw: "dir/*.cpp ",
             walk_root: "dir",
             pattern: "/*.cpp\\ ",
@@ -648,153 +714,153 @@ fn test_serialize_repo_recursive_globs_table() {
     let cases = [
         Case {
             name: "recursive file glob with prefix and suffix",
-            raw: "**/*watchlist*",
+            raw: "**/*readlist*",
             use_defaults: true,
-            meaning: "matches files at any depth whose filename contains 'watchlist' (incl. dotfiles, spaces, shebang); prevents unrelated files inside '*watchlist*/' dirs, binary files, and symlinks",
+            meaning: "matches files at any depth whose filename contains 'readlist' (incl. dotfiles, spaces, shebang); prevents unrelated files inside '*readlist*/' dirs, binary files, and symlinks",
             expected: &[
-                ".hidden/hidden_watchlist.rs",
-                ".watchlist",
-                "a/b/c/watchlist_deep_test.cpp",
-                "exact/watchlist",
-                "my dir/watchlist item.cpp",
-                "my_watchlist",
-                "my_watchlist_item.go",
-                "scripts/run_watchlist.sh",
-                "src/sub/my_watchlist",
-                "src/sub/my_watchlist_view.cpp",
-                "src/sub/watchlist_store.go",
-                "watchlist.go",
-                "watchlist/watchlist.go",
+                ".hidden/hidden_readlist.rs",
+                ".readlist",
+                "a/b/c/readlist_deep_test.cpp",
+                "exact/readlist",
+                "my dir/readlist item.cpp",
+                "my_readlist",
+                "my_readlist_item.go",
+                "scripts/run_readlist.sh",
+                "src/sub/my_readlist",
+                "src/sub/my_readlist_view.cpp",
+                "src/sub/readlist_store.go",
+                "readlist.go",
+                "readlist/readlist.go",
             ],
         },
         Case {
             name: "root-only file glob with prefix and suffix",
-            raw: "*watchlist*",
+            raw: "*readlist*",
             use_defaults: true,
-            meaning: "matches only root-level files containing 'watchlist'; prevents nested files, files inside 'watchlist/' dirs, and symlinks",
+            meaning: "matches only root-level files containing 'readlist'; prevents nested files, files inside 'readlist/' dirs, and symlinks",
             expected: &[
-                ".watchlist",
-                "my_watchlist",
-                "my_watchlist_item.go",
-                "watchlist.go",
+                ".readlist",
+                "my_readlist",
+                "my_readlist_item.go",
+                "readlist.go",
             ],
         },
         Case {
             name: "root-only dir glob with prefix and suffix",
-            raw: "*watchlist*/",
+            raw: "*readlist*/",
             use_defaults: true,
-            meaning: "matches all descendants of root-level dirs containing 'watchlist'; prevents root standalone files and nested matching dirs like 'a/my_watchlist/'",
+            meaning: "matches all descendants of root-level dirs containing 'readlist'; prevents root standalone files and nested matching dirs like 'a/my_readlist/'",
             expected: &[
-                "my_watchlist_dir/inside.cpp",
-                "watchlist/helper.go",
-                "watchlist/nested/deep.go",
-                "watchlist/watchlist.go",
+                "my_readlist_dir/inside.cpp",
+                "readlist/helper.go",
+                "readlist/nested/deep.go",
+                "readlist/readlist.go",
             ],
         },
         Case {
             name: "recursive dir glob includes nested dirs without standalone files or duplicates",
-            raw: "**/*watchlist*/",
+            raw: "**/*readlist*/",
             use_defaults: true,
-            meaning: "matches all descendants of any dir containing 'watchlist' at any depth (once per file even for nested matches like 'watchlist_outer/watchlist_inner/'); prevents standalone files named '*watchlist*'",
+            meaning: "matches all descendants of any dir containing 'readlist' at any depth (once per file even for nested matches like 'readlist_outer/readlist_inner/'); prevents standalone files named '*readlist*'",
             expected: &[
-                "a/my_watchlist/suffix_dir.go",
-                "a/watchlist_outer/nested_dir/wl_test.cpp",
-                "a/watchlist_outer/other.go",
-                "a/watchlist_outer/watchlist_inner/deep_file.go",
-                "a/watchlist_prefix/prefix_dir.go",
-                "my_watchlist_dir/inside.cpp",
-                "watchlist/helper.go",
-                "watchlist/nested/deep.go",
-                "watchlist/watchlist.go",
+                "a/my_readlist/suffix_dir.go",
+                "a/readlist_outer/nested_dir/wl_test.cpp",
+                "a/readlist_outer/other.go",
+                "a/readlist_outer/readlist_inner/deep_file.go",
+                "a/readlist_prefix/prefix_dir.go",
+                "my_readlist_dir/inside.cpp",
+                "readlist/helper.go",
+                "readlist/nested/deep.go",
+                "readlist/readlist.go",
             ],
         },
         Case {
             name: "dir wildcard plus direct .go children",
-            raw: "**/*watchlist*/*.go",
+            raw: "**/*readlist*/*.go",
             use_defaults: true,
-            meaning: "matches '.go' files that are direct children of any '*watchlist*' dir (incl. inner 'watchlist_inner/deep_file.go'); prevents deeper non-direct descendants like 'watchlist/nested/deep.go' and non-.go files",
+            meaning: "matches '.go' files that are direct children of any '*readlist*' dir (incl. inner 'readlist_inner/deep_file.go'); prevents deeper non-direct descendants like 'readlist/nested/deep.go' and non-.go files",
             expected: &[
-                "a/my_watchlist/suffix_dir.go",
-                "a/watchlist_outer/other.go",
-                "a/watchlist_outer/watchlist_inner/deep_file.go",
-                "a/watchlist_prefix/prefix_dir.go",
-                "watchlist/helper.go",
-                "watchlist/watchlist.go",
+                "a/my_readlist/suffix_dir.go",
+                "a/readlist_outer/other.go",
+                "a/readlist_outer/readlist_inner/deep_file.go",
+                "a/readlist_prefix/prefix_dir.go",
+                "readlist/helper.go",
+                "readlist/readlist.go",
             ],
         },
         Case {
             name: "dir wildcard plus any .go descendant",
-            raw: "**/*watchlist*/**/*.go",
+            raw: "**/*readlist*/**/*.go",
             use_defaults: true,
-            meaning: "matches any '.go' file at any depth inside any '*watchlist*' dir; prevents non-.go files and files outside '*watchlist*' dirs",
+            meaning: "matches any '.go' file at any depth inside any '*readlist*' dir; prevents non-.go files and files outside '*readlist*' dirs",
             expected: &[
-                "a/my_watchlist/suffix_dir.go",
-                "a/watchlist_outer/other.go",
-                "a/watchlist_outer/watchlist_inner/deep_file.go",
-                "a/watchlist_prefix/prefix_dir.go",
-                "watchlist/helper.go",
-                "watchlist/nested/deep.go",
-                "watchlist/watchlist.go",
+                "a/my_readlist/suffix_dir.go",
+                "a/readlist_outer/other.go",
+                "a/readlist_outer/readlist_inner/deep_file.go",
+                "a/readlist_prefix/prefix_dir.go",
+                "readlist/helper.go",
+                "readlist/nested/deep.go",
+                "readlist/readlist.go",
             ],
         },
         Case {
             name: "dir wildcard plus recursive suffix file wildcard",
-            raw: "**/*watchlist*/**/*_test.cpp",
+            raw: "**/*readlist*/**/*_test.cpp",
             use_defaults: true,
-            meaning: "combines dir wildcard, recursive '**', and suffix wildcard; matches only '*_test.cpp' inside a '*watchlist*' dir, preventing 'a/b/c/watchlist_deep_test.cpp' and non-test files",
-            expected: &["a/watchlist_outer/nested_dir/wl_test.cpp"],
+            meaning: "combines dir wildcard, recursive '**', and suffix wildcard; matches only '*_test.cpp' inside a '*readlist*' dir, preventing 'a/b/c/readlist_deep_test.cpp' and non-test files",
+            expected: &["a/readlist_outer/nested_dir/wl_test.cpp"],
         },
         Case {
             name: "recursive file prefix-only glob",
-            raw: "**/watchlist*",
+            raw: "**/readlist*",
             use_defaults: true,
-            meaning: "matches files whose basename starts with 'watchlist' at any depth; prevents prefixed names like 'my_watchlist' or '.watchlist' and files inside 'watchlist/' not starting with 'watchlist'",
+            meaning: "matches files whose basename starts with 'readlist' at any depth; prevents prefixed names like 'my_readlist' or '.readlist' and files inside 'readlist/' not starting with 'readlist'",
             expected: &[
-                "a/b/c/watchlist_deep_test.cpp",
-                "exact/watchlist",
-                "my dir/watchlist item.cpp",
-                "src/sub/watchlist_store.go",
-                "watchlist.go",
-                "watchlist/watchlist.go",
+                "a/b/c/readlist_deep_test.cpp",
+                "exact/readlist",
+                "my dir/readlist item.cpp",
+                "src/sub/readlist_store.go",
+                "readlist.go",
+                "readlist/readlist.go",
             ],
         },
         Case {
             name: "recursive file suffix-only glob",
-            raw: "**/*watchlist",
+            raw: "**/*readlist",
             use_defaults: true,
-            meaning: "matches files whose basename ends with 'watchlist' at any depth; prevents files with extra suffixes like 'watchlist.go' or 'my_watchlist_item.go'",
+            meaning: "matches files whose basename ends with 'readlist' at any depth; prevents files with extra suffixes like 'readlist.go' or 'my_readlist_item.go'",
             expected: &[
-                ".watchlist",
-                "exact/watchlist",
-                "my_watchlist",
-                "src/sub/my_watchlist",
+                ".readlist",
+                "exact/readlist",
+                "my_readlist",
+                "src/sub/my_readlist",
             ],
         },
         Case {
             name: "recursive dir prefix-only glob",
-            raw: "**/watchlist*/",
+            raw: "**/readlist*/",
             use_defaults: true,
-            meaning: "matches descendants of any dir whose name starts with 'watchlist'; prevents prefixed dirs like 'a/my_watchlist/' and 'my_watchlist_dir/'",
+            meaning: "matches descendants of any dir whose name starts with 'readlist'; prevents prefixed dirs like 'a/my_readlist/' and 'my_readlist_dir/'",
             expected: &[
-                "a/watchlist_outer/nested_dir/wl_test.cpp",
-                "a/watchlist_outer/other.go",
-                "a/watchlist_outer/watchlist_inner/deep_file.go",
-                "a/watchlist_prefix/prefix_dir.go",
-                "watchlist/helper.go",
-                "watchlist/nested/deep.go",
-                "watchlist/watchlist.go",
+                "a/readlist_outer/nested_dir/wl_test.cpp",
+                "a/readlist_outer/other.go",
+                "a/readlist_outer/readlist_inner/deep_file.go",
+                "a/readlist_prefix/prefix_dir.go",
+                "readlist/helper.go",
+                "readlist/nested/deep.go",
+                "readlist/readlist.go",
             ],
         },
         Case {
             name: "recursive dir suffix-only glob",
-            raw: "**/*watchlist/",
+            raw: "**/*readlist/",
             use_defaults: true,
-            meaning: "matches descendants of any dir whose name ends with 'watchlist'; prevents dirs with extra suffixes like 'my_watchlist_dir/' and 'a/watchlist_outer/'",
+            meaning: "matches descendants of any dir whose name ends with 'readlist'; prevents dirs with extra suffixes like 'my_readlist_dir/' and 'a/readlist_outer/'",
             expected: &[
-                "a/my_watchlist/suffix_dir.go",
-                "watchlist/helper.go",
-                "watchlist/nested/deep.go",
-                "watchlist/watchlist.go",
+                "a/my_readlist/suffix_dir.go",
+                "readlist/helper.go",
+                "readlist/nested/deep.go",
+                "readlist/readlist.go",
             ],
         },
         Case {
@@ -803,10 +869,10 @@ fn test_serialize_repo_recursive_globs_table() {
             use_defaults: true,
             meaning: "matches only files ending in '_test.cpp' across the tree; prevents dirs named 'fake_test.cpp/', '.h'/'.bak_keep' extensions, and default-ignored dirs (build/, target/, node_modules/)",
             expected: &[
-                "a/b/c/watchlist_deep_test.cpp",
+                "a/b/c/readlist_deep_test.cpp",
                 "a/gen/keep_test.cpp",
                 "a/gen/sub/nested_test.cpp",
-                "a/watchlist_outer/nested_dir/wl_test.cpp",
+                "a/readlist_outer/nested_dir/wl_test.cpp",
                 "gen/top_test.cpp",
                 "root_test.cpp",
                 "src/foo_test.cpp",
@@ -957,7 +1023,7 @@ fn test_serialize_repo_recursive_globs_table() {
             meaning: "matches any '.cpp' descendant of any 'b' dir under 'a/' (at any depth before and after 'b'); prevents non-.cpp files and files outside 'a/**/b/'",
             expected: &[
                 "a/b/c/gen/deep_direct.cpp",
-                "a/b/c/watchlist_deep_test.cpp",
+                "a/b/c/readlist_deep_test.cpp",
                 "a/b/direct_b.cpp",
                 "a/b/sub/nested_b.cpp",
                 "a/x/b/direct_xb.cpp",
@@ -1045,10 +1111,10 @@ fn test_serialize_repo_recursive_globs_table() {
         },
         Case {
             name: "spaces in directory and file names",
-            raw: "my dir/*watchlist*",
+            raw: "my dir/*readlist*",
             use_defaults: true,
-            meaning: "preserves spaces in both concrete walk_root and glob segment to match 'my dir/watchlist item.cpp'",
-            expected: &["my dir/watchlist item.cpp"],
+            meaning: "preserves spaces in both concrete walk_root and glob segment to match 'my dir/readlist item.cpp'",
+            expected: &["my dir/readlist item.cpp"],
         },
         Case {
             name: "leading dot-slash normalized cleanly",
@@ -1081,10 +1147,10 @@ fn test_serialize_repo_recursive_globs_table() {
             use_defaults: false,
             meaning: "confirms default ignores (not the glob itself) are what exclude build/, target/, and node_modules/",
             expected: &[
-                "a/b/c/watchlist_deep_test.cpp",
+                "a/b/c/readlist_deep_test.cpp",
                 "a/gen/keep_test.cpp",
                 "a/gen/sub/nested_test.cpp",
-                "a/watchlist_outer/nested_dir/wl_test.cpp",
+                "a/readlist_outer/nested_dir/wl_test.cpp",
                 "build/built_test.cpp",
                 "build/keep_test.cpp",
                 "gen/top_test.cpp",
@@ -1131,7 +1197,7 @@ fn test_serialize_repo_ignore_priority_over_globs_table() {
 
     // Add root and nested .gitignore entries
     create_file(root, ".gitignore", "root_test.cpp\n");
-    create_file(root, "watchlist/.gitignore", "helper.go\n");
+    create_file(root, "readlist/.gitignore", "helper.go\n");
 
     struct Case<'a> {
         name: &'a str,
@@ -1150,10 +1216,10 @@ fn test_serialize_repo_ignore_priority_over_globs_table() {
             unignores: &[],
             meaning: "root '.gitignore' entry 'root_test.cpp' takes priority over include glob '**/*_test.cpp'",
             expected: &[
-                "a/b/c/watchlist_deep_test.cpp",
+                "a/b/c/readlist_deep_test.cpp",
                 "a/gen/keep_test.cpp",
                 "a/gen/sub/nested_test.cpp",
-                "a/watchlist_outer/nested_dir/wl_test.cpp",
+                "a/readlist_outer/nested_dir/wl_test.cpp",
                 "gen/top_test.cpp",
                 "src/foo_test.cpp",
                 "src/sub/bar_test.cpp",
@@ -1162,19 +1228,19 @@ fn test_serialize_repo_ignore_priority_over_globs_table() {
         },
         Case {
             name: "nested gitignore excludes file inside matched dir glob",
-            raw: "**/*watchlist*/",
+            raw: "**/*readlist*/",
             extra_ignores: &[],
             unignores: &[],
-            meaning: "nested 'watchlist/.gitignore' excluding 'helper.go' still wins inside matched dir glob '**/*watchlist*/'",
+            meaning: "nested 'readlist/.gitignore' excluding 'helper.go' still wins inside matched dir glob '**/*readlist*/'",
             expected: &[
-                "a/my_watchlist/suffix_dir.go",
-                "a/watchlist_outer/nested_dir/wl_test.cpp",
-                "a/watchlist_outer/other.go",
-                "a/watchlist_outer/watchlist_inner/deep_file.go",
-                "a/watchlist_prefix/prefix_dir.go",
-                "my_watchlist_dir/inside.cpp",
-                "watchlist/nested/deep.go",
-                "watchlist/watchlist.go",
+                "a/my_readlist/suffix_dir.go",
+                "a/readlist_outer/nested_dir/wl_test.cpp",
+                "a/readlist_outer/other.go",
+                "a/readlist_outer/readlist_inner/deep_file.go",
+                "a/readlist_prefix/prefix_dir.go",
+                "my_readlist_dir/inside.cpp",
+                "readlist/nested/deep.go",
+                "readlist/readlist.go",
             ],
         },
         Case {
@@ -1184,8 +1250,8 @@ fn test_serialize_repo_ignore_priority_over_globs_table() {
             unignores: &[],
             meaning: "ignore '**/gen/**' strips all tests under any 'gen/' dir while keeping non-gen tests",
             expected: &[
-                "a/b/c/watchlist_deep_test.cpp",
-                "a/watchlist_outer/nested_dir/wl_test.cpp",
+                "a/b/c/readlist_deep_test.cpp",
+                "a/readlist_outer/nested_dir/wl_test.cpp",
                 "src/foo_test.cpp",
                 "src/sub/bar_test.cpp",
                 "src/sub/deep/baz_test.cpp",
@@ -1198,8 +1264,8 @@ fn test_serialize_repo_ignore_priority_over_globs_table() {
             unignores: &[],
             meaning: "dir-only ignore '**/gen/' prevents any descendant inside any 'gen/' dir from being emitted",
             expected: &[
-                "a/b/c/watchlist_deep_test.cpp",
-                "a/watchlist_outer/nested_dir/wl_test.cpp",
+                "a/b/c/readlist_deep_test.cpp",
+                "a/readlist_outer/nested_dir/wl_test.cpp",
                 "src/foo_test.cpp",
                 "src/sub/bar_test.cpp",
                 "src/sub/deep/baz_test.cpp",
@@ -1227,9 +1293,9 @@ fn test_serialize_repo_ignore_priority_over_globs_table() {
             unignores: &["a/gen/keep_test.cpp"],
             meaning: "unignore '!a/gen/keep_test.cpp' re-includes a single file excluded by custom ignore '**/gen/**'",
             expected: &[
-                "a/b/c/watchlist_deep_test.cpp",
+                "a/b/c/readlist_deep_test.cpp",
                 "a/gen/keep_test.cpp",
-                "a/watchlist_outer/nested_dir/wl_test.cpp",
+                "a/readlist_outer/nested_dir/wl_test.cpp",
                 "src/foo_test.cpp",
                 "src/sub/bar_test.cpp",
                 "src/sub/deep/baz_test.cpp",
@@ -1242,10 +1308,10 @@ fn test_serialize_repo_ignore_priority_over_globs_table() {
             unignores: &["build/keep_test.cpp"],
             meaning: "unignore '!build/keep_test.cpp' overrides default 'build/**' ignore while keeping 'build/built_test.cpp' ignored",
             expected: &[
-                "a/b/c/watchlist_deep_test.cpp",
+                "a/b/c/readlist_deep_test.cpp",
                 "a/gen/keep_test.cpp",
                 "a/gen/sub/nested_test.cpp",
-                "a/watchlist_outer/nested_dir/wl_test.cpp",
+                "a/readlist_outer/nested_dir/wl_test.cpp",
                 "build/keep_test.cpp",
                 "gen/top_test.cpp",
                 "src/foo_test.cpp",
@@ -1255,17 +1321,17 @@ fn test_serialize_repo_ignore_priority_over_globs_table() {
         },
         Case {
             name: "ignore pattern filters matched dir glob",
-            raw: "**/*watchlist*/",
-            extra_ignores: &["**/*inner*", "my_watchlist_dir/"],
+            raw: "**/*readlist*/",
+            extra_ignores: &["**/*inner*", "my_readlist_dir/"],
             unignores: &[],
-            meaning: "combines substring ignore '**/*inner*' and dir-only ignore 'my_watchlist_dir/' to carve out subtrees from '**/*watchlist*/'",
+            meaning: "combines substring ignore '**/*inner*' and dir-only ignore 'my_readlist_dir/' to carve out subtrees from '**/*readlist*/'",
             expected: &[
-                "a/my_watchlist/suffix_dir.go",
-                "a/watchlist_outer/nested_dir/wl_test.cpp",
-                "a/watchlist_outer/other.go",
-                "a/watchlist_prefix/prefix_dir.go",
-                "watchlist/nested/deep.go",
-                "watchlist/watchlist.go",
+                "a/my_readlist/suffix_dir.go",
+                "a/readlist_outer/nested_dir/wl_test.cpp",
+                "a/readlist_outer/other.go",
+                "a/readlist_prefix/prefix_dir.go",
+                "readlist/nested/deep.go",
+                "readlist/readlist.go",
             ],
         },
         Case {
@@ -1275,9 +1341,9 @@ fn test_serialize_repo_ignore_priority_over_globs_table() {
             unignores: &["a/gen/keep_test.cpp", "src/sub/bar_test.cpp"],
             meaning: "multiple ignores remove both gen/ and sub/ subtrees; multiple unignores re-include exactly the two listed files",
             expected: &[
-                "a/b/c/watchlist_deep_test.cpp",
+                "a/b/c/readlist_deep_test.cpp",
                 "a/gen/keep_test.cpp",
-                "a/watchlist_outer/nested_dir/wl_test.cpp",
+                "a/readlist_outer/nested_dir/wl_test.cpp",
                 "src/foo_test.cpp",
                 "src/sub/bar_test.cpp",
             ],
@@ -1329,40 +1395,40 @@ fn test_cli_recursive_globs_table() {
 
     let cases = [
         CliCase {
-            name: "cli **/*watchlist*",
-            args: &["--no-config", "**/*watchlist*"],
-            meaning: "matches files only containing 'watchlist' anywhere; excludes unrelated files in '*watchlist*/' dirs, binaries, and symlinks",
+            name: "cli **/*readlist*",
+            args: &["--no-config", "**/*readlist*"],
+            meaning: "matches files only containing 'readlist' anywhere; excludes unrelated files in '*readlist*/' dirs, binaries, and symlinks",
             expected: &[
-                ".hidden/hidden_watchlist.rs",
-                ".watchlist",
-                "a/b/c/watchlist_deep_test.cpp",
-                "exact/watchlist",
-                "my dir/watchlist item.cpp",
-                "my_watchlist",
-                "my_watchlist_item.go",
-                "scripts/run_watchlist.sh",
-                "src/sub/my_watchlist",
-                "src/sub/my_watchlist_view.cpp",
-                "src/sub/watchlist_store.go",
-                "watchlist.go",
-                "watchlist/watchlist.go",
+                ".hidden/hidden_readlist.rs",
+                ".readlist",
+                "a/b/c/readlist_deep_test.cpp",
+                "exact/readlist",
+                "my dir/readlist item.cpp",
+                "my_readlist",
+                "my_readlist_item.go",
+                "scripts/run_readlist.sh",
+                "src/sub/my_readlist",
+                "src/sub/my_readlist_view.cpp",
+                "src/sub/readlist_store.go",
+                "readlist.go",
+                "readlist/readlist.go",
             ],
             forbid_stderr: Some("does not exist"),
         },
         CliCase {
-            name: "cli **/*watchlist*/",
-            args: &["--no-config", "**/*watchlist*/"],
-            meaning: "matches all files inside any '*watchlist*' directory (nested dirs deduplicated); excludes standalone files named '*watchlist*'",
+            name: "cli **/*readlist*/",
+            args: &["--no-config", "**/*readlist*/"],
+            meaning: "matches all files inside any '*readlist*' directory (nested dirs deduplicated); excludes standalone files named '*readlist*'",
             expected: &[
-                "a/my_watchlist/suffix_dir.go",
-                "a/watchlist_outer/nested_dir/wl_test.cpp",
-                "a/watchlist_outer/other.go",
-                "a/watchlist_outer/watchlist_inner/deep_file.go",
-                "a/watchlist_prefix/prefix_dir.go",
-                "my_watchlist_dir/inside.cpp",
-                "watchlist/helper.go",
-                "watchlist/nested/deep.go",
-                "watchlist/watchlist.go",
+                "a/my_readlist/suffix_dir.go",
+                "a/readlist_outer/nested_dir/wl_test.cpp",
+                "a/readlist_outer/other.go",
+                "a/readlist_outer/readlist_inner/deep_file.go",
+                "a/readlist_prefix/prefix_dir.go",
+                "my_readlist_dir/inside.cpp",
+                "readlist/helper.go",
+                "readlist/nested/deep.go",
+                "readlist/readlist.go",
             ],
             forbid_stderr: Some("does not exist"),
         },
@@ -1371,10 +1437,10 @@ fn test_cli_recursive_globs_table() {
             args: &["--no-config", "**/*_test.cpp"],
             meaning: "matches all '*_test.cpp' files across the tree, respecting default ignores",
             expected: &[
-                "a/b/c/watchlist_deep_test.cpp",
+                "a/b/c/readlist_deep_test.cpp",
                 "a/gen/keep_test.cpp",
                 "a/gen/sub/nested_test.cpp",
-                "a/watchlist_outer/nested_dir/wl_test.cpp",
+                "a/readlist_outer/nested_dir/wl_test.cpp",
                 "gen/top_test.cpp",
                 "root_test.cpp",
                 "src/foo_test.cpp",
@@ -1421,53 +1487,53 @@ fn test_cli_recursive_globs_table() {
         },
         CliCase {
             name: "cli multiple disjoint globs",
-            args: &["--no-config", "**/*watchlist*", "a/**/b/*.cpp"],
+            args: &["--no-config", "**/*readlist*", "a/**/b/*.cpp"],
             meaning: "passing multiple glob arguments combines matches from each pattern under a shared base dir",
             expected: &[
-                ".hidden/hidden_watchlist.rs",
-                ".watchlist",
-                "a/b/c/watchlist_deep_test.cpp",
+                ".hidden/hidden_readlist.rs",
+                ".readlist",
+                "a/b/c/readlist_deep_test.cpp",
                 "a/b/direct_b.cpp",
                 "a/x/b/direct_xb.cpp",
-                "exact/watchlist",
-                "my dir/watchlist item.cpp",
-                "my_watchlist",
-                "my_watchlist_item.go",
-                "scripts/run_watchlist.sh",
-                "src/sub/my_watchlist",
-                "src/sub/my_watchlist_view.cpp",
-                "src/sub/watchlist_store.go",
-                "watchlist.go",
-                "watchlist/watchlist.go",
+                "exact/readlist",
+                "my dir/readlist item.cpp",
+                "my_readlist",
+                "my_readlist_item.go",
+                "scripts/run_readlist.sh",
+                "src/sub/my_readlist",
+                "src/sub/my_readlist_view.cpp",
+                "src/sub/readlist_store.go",
+                "readlist.go",
+                "readlist/readlist.go",
             ],
             forbid_stderr: Some("does not exist"),
         },
         CliCase {
             name: "cli multiple overlapping globs are deduplicated",
-            args: &["--no-config", "**/*watchlist*", "**/*watchlist*/"],
-            meaning: "overlapping globs both match 'watchlist/watchlist.go', which must appear only once in output",
+            args: &["--no-config", "**/*readlist*", "**/*readlist*/"],
+            meaning: "overlapping globs both match 'readlist/readlist.go', which must appear only once in output",
             expected: &[
-                ".hidden/hidden_watchlist.rs",
-                ".watchlist",
-                "a/b/c/watchlist_deep_test.cpp",
-                "a/my_watchlist/suffix_dir.go",
-                "a/watchlist_outer/nested_dir/wl_test.cpp",
-                "a/watchlist_outer/other.go",
-                "a/watchlist_outer/watchlist_inner/deep_file.go",
-                "a/watchlist_prefix/prefix_dir.go",
-                "exact/watchlist",
-                "my dir/watchlist item.cpp",
-                "my_watchlist",
-                "my_watchlist_dir/inside.cpp",
-                "my_watchlist_item.go",
-                "scripts/run_watchlist.sh",
-                "src/sub/my_watchlist",
-                "src/sub/my_watchlist_view.cpp",
-                "src/sub/watchlist_store.go",
-                "watchlist.go",
-                "watchlist/helper.go",
-                "watchlist/nested/deep.go",
-                "watchlist/watchlist.go",
+                ".hidden/hidden_readlist.rs",
+                ".readlist",
+                "a/b/c/readlist_deep_test.cpp",
+                "a/my_readlist/suffix_dir.go",
+                "a/readlist_outer/nested_dir/wl_test.cpp",
+                "a/readlist_outer/other.go",
+                "a/readlist_outer/readlist_inner/deep_file.go",
+                "a/readlist_prefix/prefix_dir.go",
+                "exact/readlist",
+                "my dir/readlist item.cpp",
+                "my_readlist",
+                "my_readlist_dir/inside.cpp",
+                "my_readlist_item.go",
+                "scripts/run_readlist.sh",
+                "src/sub/my_readlist",
+                "src/sub/my_readlist_view.cpp",
+                "src/sub/readlist_store.go",
+                "readlist.go",
+                "readlist/helper.go",
+                "readlist/nested/deep.go",
+                "readlist/readlist.go",
             ],
             forbid_stderr: Some("does not exist"),
         },
@@ -1476,8 +1542,8 @@ fn test_cli_recursive_globs_table() {
             args: &["--no-config", "**/*_test.cpp", "--ignore-patterns", "**/gen/"],
             meaning: "dir-only ignore '**/gen/' takes priority over '**/*_test.cpp'",
             expected: &[
-                "a/b/c/watchlist_deep_test.cpp",
-                "a/watchlist_outer/nested_dir/wl_test.cpp",
+                "a/b/c/readlist_deep_test.cpp",
+                "a/readlist_outer/nested_dir/wl_test.cpp",
                 "root_test.cpp",
                 "src/foo_test.cpp",
                 "src/sub/bar_test.cpp",
@@ -1516,9 +1582,9 @@ fn test_cli_recursive_globs_table() {
             ],
             meaning: "--unignore-patterns re-includes a file excluded by --ignore-patterns",
             expected: &[
-                "a/b/c/watchlist_deep_test.cpp",
+                "a/b/c/readlist_deep_test.cpp",
                 "a/gen/keep_test.cpp",
-                "a/watchlist_outer/nested_dir/wl_test.cpp",
+                "a/readlist_outer/nested_dir/wl_test.cpp",
                 "root_test.cpp",
                 "src/foo_test.cpp",
                 "src/sub/bar_test.cpp",
@@ -1618,21 +1684,21 @@ fn test_cli_recursive_globs_table() {
         },
         CliCase {
             name: "cli shebang respects ignore-patterns",
-            args: &["--no-config", "**/*watchlist*", "--ignore-patterns", "scripts/"],
-            meaning: "shebang script 'scripts/run_watchlist.sh' obeys explicit '--ignore-patterns scripts/' consistently with '.gitignore'",
+            args: &["--no-config", "**/*readlist*", "--ignore-patterns", "scripts/"],
+            meaning: "shebang script 'scripts/run_readlist.sh' obeys explicit '--ignore-patterns scripts/' consistently with '.gitignore'",
             expected: &[
-                ".hidden/hidden_watchlist.rs",
-                ".watchlist",
-                "a/b/c/watchlist_deep_test.cpp",
-                "exact/watchlist",
-                "my dir/watchlist item.cpp",
-                "my_watchlist",
-                "my_watchlist_item.go",
-                "src/sub/my_watchlist",
-                "src/sub/my_watchlist_view.cpp",
-                "src/sub/watchlist_store.go",
-                "watchlist.go",
-                "watchlist/watchlist.go",
+                ".hidden/hidden_readlist.rs",
+                ".readlist",
+                "a/b/c/readlist_deep_test.cpp",
+                "exact/readlist",
+                "my dir/readlist item.cpp",
+                "my_readlist",
+                "my_readlist_item.go",
+                "src/sub/my_readlist",
+                "src/sub/my_readlist_view.cpp",
+                "src/sub/readlist_store.go",
+                "readlist.go",
+                "readlist/readlist.go",
             ],
             forbid_stderr: Some("does not exist"),
         },
@@ -1665,7 +1731,7 @@ fn test_brace_alternation_end_to_end() {
         "lib/lib.cpp",
         "lib/sub/deep.cpp",
         "other/x.cpp",
-        "watchlist/w.go",
+        "readlist/w.go",
     ] {
         create_file(root, rel, rel);
     }
@@ -1685,9 +1751,9 @@ fn test_brace_alternation_end_to_end() {
         ),
         (
             "dir brace",
-            &["--no-config", "{lib,watchlist}/"],
+            &["--no-config", "{lib,readlist}/"],
             "directory-only brace alternation matches all descendants inside each listed directory",
-            &["lib/lib.cpp", "lib/sub/deep.cpp", "watchlist/w.go"],
+            &["lib/lib.cpp", "lib/sub/deep.cpp", "readlist/w.go"],
         ),
         (
             "nested brace",
@@ -2321,21 +2387,21 @@ fn test_symlinked_dir_broken_link_and_symlinked_cwd() {
     create_file(&root, "build/built_test.cpp", "built");
     create_file(&root, "build/keep_test.cpp", "keep");
 
-    std::os::unix::fs::symlink(root.join("real_dir"), root.join("watchlist_link_dir")).unwrap();
-    std::os::unix::fs::symlink(root.join("missing_target"), root.join("watchlist_broken.cpp"))
+    std::os::unix::fs::symlink(root.join("real_dir"), root.join("readlist_link_dir")).unwrap();
+    std::os::unix::fs::symlink(root.join("missing_target"), root.join("readlist_broken.cpp"))
         .unwrap();
 
-    let (h1, _) = run_cli(&root, &["--no-config", "**/*watchlist*/"]);
+    let (h1, _) = run_cli(&root, &["--no-config", "**/*readlist*/"]);
     assert_exact_set(
         "symlinked dir skipped",
-        "follow_links(false) prevents descending into symlinked dir matching '*watchlist*'",
+        "follow_links(false) prevents descending into symlinked dir matching '*readlist*'",
         h1,
         &[],
     );
-    let (h2, _) = run_cli(&root, &["--no-config", "**/*watchlist*"]);
+    let (h2, _) = run_cli(&root, &["--no-config", "**/*readlist*"]);
     assert_exact_set(
         "broken symlink skipped",
-        "dangling symlink matching '*watchlist*' is ignored without error",
+        "dangling symlink matching '*readlist*' is ignored without error",
         h2,
         &[],
     );
@@ -2356,15 +2422,15 @@ fn test_symlinked_dir_broken_link_and_symlinked_cwd() {
 fn test_glob_case_sensitivity() {
     let dir = TempDir::new().unwrap();
     let root = dir.path();
-    create_file(root, "watchlist.go", "lower");
-    create_file(root, "Watchlist.go", "upper");
+    create_file(root, "readlist.go", "lower");
+    create_file(root, "readlist.go", "upper");
 
-    let (headers, _) = run_cli(root, &["--no-config", "**/*watchlist*"]);
+    let (headers, _) = run_cli(root, &["--no-config", "**/*readlist*"]);
     assert_exact_set(
         "case sensitivity",
-        "matches lowercase 'watchlist.go' and prevents matching uppercase 'Watchlist.go'",
+        "matches lowercase 'readlist.go' and prevents matching uppercase 'readlist.go'",
         headers,
-        &["watchlist.go"],
+        &["readlist.go"],
     );
 }
 
@@ -2399,4 +2465,415 @@ fn test_invalid_include_and_ignore_globs_return_error_without_panic() {
     };
     assert!(cfg_ign_globstar.validate().is_ok());
     assert!(serialize_repo(&cfg_ign_globstar).is_ok());
+}
+
+#[test]
+fn test_recursive_brace_ext_glob_with_explicit_file_and_peek() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join(".git")).unwrap();
+
+    for rel in [
+        "approot/top.h",
+        "approot/top.cpp",
+        "approot/cmake/sources.cmake",
+        "approot/docs/tag-integration.md",
+        "approot/src/api/readlistapicall.h",
+        "approot/src/api/readlistcache.h",
+        "approot/src/api/readlistcache.cpp",
+        "approot/src/app/extra.hpp",
+        "approot/src/tags/import/tagcandidates.h",
+        "approot/src/tags/import/tagcandidates.cpp",
+        "approot/src/readlist/view/panelwidget.h",
+        "approot/src/readlist/view/panelwidget.cpp",
+        "approot/tests/tags_test.cpp",
+        "approot/tests/read_order_test.cpp",
+        "approot/tests/readlist_widget_test.cpp",
+        "approot/tests/api_sanity_checks.py",
+        "approot/tests/fixtures/tvmaze_future_season.json",
+        "approot/tests/fuzz/fuzz_sandbox.h",
+        "approot/tests/fuzz/fuzz_json_contracts.cpp",
+        "approot/tests/support/test_support.h",
+        "approot/tests/support/test_support.cpp",
+        "build/generated.cpp",
+        "libs/ui/API.md",
+        "libs/ui/helper.h",
+        "libs/ui/helper.cpp",
+        "other/ignored.cpp",
+    ] {
+        let body = if rel.ends_with(".cpp") {
+            "void helper() { int x = 1; }\n"
+        } else {
+            "void helper();\n"
+        };
+        create_file(root, rel, body);
+    }
+    create_bytes(root, "approot/src/api/binary.cpp", &[0x00, 0x01, 0x02]);
+    create_file(root, "approot/.gitignore", "src/api/gitignored.cpp\n");
+    create_file(
+        root,
+        "approot/src/api/gitignored.cpp",
+        "void skipped() { int y = 2; }\n",
+    );
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        root.join("approot/src/api/readlistcache.cpp"),
+        root.join("approot/src/api/symlinked.cpp"),
+    )
+    .unwrap();
+
+    let all_approot_h_cpp = [
+        "approot/src/api/readlistapicall.h",
+        "approot/src/api/readlistcache.cpp",
+        "approot/src/api/readlistcache.h",
+        "approot/src/tags/import/tagcandidates.cpp",
+        "approot/src/tags/import/tagcandidates.h",
+        "approot/src/readlist/view/panelwidget.cpp",
+        "approot/src/readlist/view/panelwidget.h",
+        "approot/tests/tags_test.cpp",
+        "approot/tests/fuzz/fuzz_json_contracts.cpp",
+        "approot/tests/fuzz/fuzz_sandbox.h",
+        "approot/tests/support/test_support.cpp",
+        "approot/tests/support/test_support.h",
+        "approot/tests/read_order_test.cpp",
+        "approot/tests/readlist_widget_test.cpp",
+        "approot/top.cpp",
+        "approot/top.h",
+    ];
+
+    let mut expected_with_api = all_approot_h_cpp.to_vec();
+    expected_with_api.push("libs/ui/API.md");
+
+    let expected_src_tests: Vec<&str> = all_approot_h_cpp
+        .iter()
+        .copied()
+        .filter(|p| p.starts_with("approot/src/") || p.starts_with("approot/tests/"))
+        .collect();
+
+    let mut expected_brace_root = all_approot_h_cpp.to_vec();
+    expected_brace_root.extend(["libs/ui/helper.cpp", "libs/ui/helper.h"]);
+
+    let mut expected_unignored = all_approot_h_cpp.to_vec();
+    expected_unignored.push("approot/src/api/gitignored.cpp");
+
+    let expected_no_src: Vec<&str> = all_approot_h_cpp
+        .iter()
+        .copied()
+        .filter(|p| !p.starts_with("approot/src/"))
+        .collect();
+
+    // Matches what yek receives when a shell with globstar disabled pre-expands
+    // `approot/**/*.cpp` into `approot/tests/*.cpp` and leaves `approot/**/*.h` literal.
+    let expected_shell_expanded = [
+        "libs/ui/API.md",
+        "approot/src/api/readlistapicall.h",
+        "approot/src/api/readlistcache.h",
+        "approot/src/tags/import/tagcandidates.h",
+        "approot/src/readlist/view/panelwidget.h",
+        "approot/tests/tags_test.cpp",
+        "approot/tests/fuzz/fuzz_sandbox.h",
+        "approot/tests/support/test_support.h",
+        "approot/tests/read_order_test.cpp",
+        "approot/tests/readlist_widget_test.cpp",
+        "approot/top.h",
+    ];
+
+    let cases: &[(&str, &[&str], &str, &[&str])] = &[
+        (
+            "quoted approot/**/*.{h,cpp}",
+            &["--no-config", "approot/**/*.{h,cpp}"],
+            "matches all .h and .cpp files across depths 1..=5 under approot/; skips non-matching exts, .hpp, binaries, symlinks, and approot/.gitignore entries",
+            &all_approot_h_cpp,
+        ),
+        (
+            "quoted approot/**/*.{h,cpp} + explicit file",
+            &["--no-config", "approot/**/*.{h,cpp}", "libs/ui/API.md"],
+            "combines recursive brace extension glob with an explicit file outside the glob walk_root while keeping repo-relative paths",
+            &expected_with_api,
+        ),
+        (
+            "approot/*.{h,cpp} stays non-recursive",
+            &["--no-config", "approot/*.{h,cpp}"],
+            "single-segment brace extension glob matches only direct children of approot/",
+            &["approot/top.cpp", "approot/top.h"],
+        ),
+        (
+            "approot/**/{*.h,*.cpp}",
+            &["--no-config", "approot/**/{*.h,*.cpp}"],
+            "recursive alternation over wildcard filenames matches the same .h and .cpp set as approot/**/*.{h,cpp}",
+            &all_approot_h_cpp,
+        ),
+        (
+            "approot/{src,tests}/**/*.{h,cpp}",
+            &["--no-config", "approot/{src,tests}/**/*.{h,cpp}"],
+            "nested brace dir alternation combined with recursive brace extension matches src/ and tests/ only (excluding approot/top.*)",
+            &expected_src_tests,
+        ),
+        (
+            "{approot,libs}/**/*.{h,cpp}",
+            &["--no-config", "{approot,libs}/**/*.{h,cpp}"],
+            "leading brace dir alternation combined with recursive brace extension includes approot/ and libs/ while excluding build/, other/, and .md",
+            &expected_brace_root,
+        ),
+        (
+            "unignore overrides nested approot/.gitignore",
+            &[
+                "--no-config",
+                "approot/**/*.{h,cpp}",
+                "--unignore-patterns",
+                "approot/src/api/gitignored.cpp",
+            ],
+            "--unignore-patterns re-includes a .cpp file ignored by approot/.gitignore while keeping binary/symlink skipped",
+            &expected_unignored,
+        ),
+        (
+            "ignore-patterns carves out approot/src/",
+            &[
+                "--no-config",
+                "approot/**/*.{h,cpp}",
+                "--ignore-patterns",
+                "approot/src/",
+            ],
+            "repo-relative --ignore-patterns approot/src/ filters out src/ while keeping top-level and tests/ matches",
+            &expected_no_src,
+        ),
+        (
+            "pre-expanded .cpp args plus literal .h glob",
+            &[
+                "--no-config",
+                "approot/**/*.h",
+                "approot/tests/tags_test.cpp",
+                "approot/tests/readlist_widget_test.cpp",
+                "approot/tests/read_order_test.cpp",
+                "libs/ui/API.md",
+            ],
+            "when the shell expands unquoted approot/**/*.cpp before invoking yek, yek returns all .h files plus only the explicit .cpp paths it actually received",
+            &expected_shell_expanded,
+        ),
+    ];
+
+    for &(name, args, meaning, expected) in cases {
+        let (headers, stderr) = run_cli(root, args);
+        assert!(
+            !stderr.contains("does not exist"),
+            "case '{name}' ({meaning}) unexpectedly warned 'does not exist':\n{stderr}"
+        );
+        assert_exact_set(name, meaning, headers, expected);
+    }
+
+    // Combine --peek with overlapping explicit file and verify deduplication and peek labels.
+    let (peek_headers, peek_stderr) = run_cli(
+        root,
+        &[
+            "--no-config",
+            "approot/**/*.{h,cpp}",
+            "approot/tests/tags_test.cpp",
+            "libs/ui/API.md",
+            "--peek",
+        ],
+    );
+    assert!(!peek_stderr.contains("does not exist"));
+    assert!(peek_headers
+        .iter()
+        .any(|h| h == "approot/src/api/readlistcache.cpp (peek)"));
+    assert!(peek_headers
+        .iter()
+        .any(|h| h == "approot/tests/tags_test.cpp (peek)"));
+    assert!(peek_headers.iter().any(|h| h == "libs/ui/API.md"));
+    assert!(!peek_headers
+        .iter()
+        .any(|h| h == "libs/ui/API.md (peek)"));
+    let normalized_peek: Vec<String> = peek_headers
+        .iter()
+        .map(|h| h.strip_suffix(" (peek)").unwrap_or(h).to_string())
+        .collect();
+    assert_exact_set(
+        "quoted approot/**/*.{h,cpp} + overlapping explicit file + API.md --peek",
+        "includes all .h and .cpp files across all depths once plus API.md with peek labels only on trimmed files",
+        normalized_peek,
+        &expected_with_api,
+    );
+
+    // Running from a subdirectory with ../approot/**/*.{h,cpp} still anchors to the enclosing .git root.
+    let (sub_headers, sub_stderr) = run_cli(
+        &root.join("libs"),
+        &["--no-config", "../approot/**/*.{h,cpp}", "ui/API.md"],
+    );
+    assert!(!sub_stderr.contains("does not exist"));
+    assert_exact_set(
+        "../approot/**/*.{h,cpp} from subdir",
+        "normalizes parent traversal against enclosing .git root so all rel_paths remain repo-relative",
+        sub_headers,
+        &expected_with_api,
+    );
+
+    // Direct serialize_repo call with absolute paths asserts raw rel_path without strip_prefix masking.
+    let root_str = root.to_string_lossy().replace('\\', "/");
+    let cfg = YekConfig {
+        input_paths: vec![
+            format!("{root_str}/approot/**/*.{{h,cpp}}"),
+            format!("{root_str}/libs/ui/API.md"),
+        ],
+        ignore_patterns: DEFAULT_IGNORE_PATTERNS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+        stream: true,
+        ..YekConfig::default()
+    };
+    let (_, files) = serialize_repo(&cfg).unwrap();
+    let raw_paths: Vec<String> = files
+        .iter()
+        .map(|f| f.rel_path.replace('\\', "/"))
+        .collect();
+    assert_exact_set(
+        "absolute recursive brace glob + explicit file",
+        "resolves enclosing .git root so raw rel_paths stay repo-relative for both glob matches and explicit file",
+        raw_paths,
+        &expected_with_api,
+    );
+}
+
+#[test]
+fn test_globstar_vs_single_star_and_pipeline() {
+    use yek::pipeline::ProcessingStage;
+
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    for rel in [
+        "approot/top.cpp",
+        "approot/tests/tags_test.cpp",
+        "approot/src/api/readlistcache.cpp",
+        "approot/src/api/readlistcache.h",
+        "approot/src/api/readlistcache.hpp",
+        "approot/src/tags/import/tagcandidates.cpp",
+        "libs/ui/API.md",
+    ] {
+        create_file(root, rel, rel);
+    }
+
+    let root_path = root.join("approot");
+    let p_top_cpp = root_path.join("top.cpp");
+    let p_test_cpp = root_path.join("tests/tags_test.cpp");
+    let p_src_cpp = root_path.join("src/api/readlistcache.cpp");
+    let p_deep_cpp = root_path.join("src/tags/import/tagcandidates.cpp");
+    let p_src_h = root_path.join("src/api/readlistcache.h");
+    let p_src_hpp = root_path.join("src/api/readlistcache.hpp");
+
+    let globstar_matcher = yek::parallel::PathPatternMatcher::from_include_glob(
+        &parse_glob_pattern("approot/**/*.cpp"),
+        &root_path,
+    )
+    .unwrap();
+    let single_star_matcher = yek::parallel::PathPatternMatcher::from_include_glob(
+        &parse_glob_pattern("approot/*/*.cpp"),
+        &root_path,
+    )
+    .unwrap();
+    let direct_matcher = yek::parallel::PathPatternMatcher::from_include_glob(
+        &parse_glob_pattern("approot/*.cpp"),
+        &root_path,
+    )
+    .unwrap();
+    let brace_matcher = yek::parallel::PathPatternMatcher::from_include_glob(
+        &parse_glob_pattern("approot/**/*.{h,cpp}"),
+        &root_path,
+    )
+    .unwrap();
+
+    for p in [&p_top_cpp, &p_test_cpp, &p_src_cpp, &p_deep_cpp] {
+        assert!(
+            globstar_matcher.is_match(p, false),
+            "approot/**/*.cpp missed {}",
+            p.display()
+        );
+        assert!(
+            brace_matcher.is_match(p, false),
+            "approot/**/*.{{h,cpp}} missed {}",
+            p.display()
+        );
+    }
+    assert!(brace_matcher.is_match(&p_src_h, false));
+    assert!(!brace_matcher.is_match(&p_src_hpp, false));
+
+    assert!(!single_star_matcher.is_match(&p_top_cpp, false));
+    assert!(single_star_matcher.is_match(&p_test_cpp, false));
+    assert!(!single_star_matcher.is_match(&p_src_cpp, false));
+    assert!(!single_star_matcher.is_match(&p_deep_cpp, false));
+
+    assert!(direct_matcher.is_match(&p_top_cpp, false));
+    assert!(!direct_matcher.is_match(&p_test_cpp, false));
+    assert!(!direct_matcher.is_match(&p_src_cpp, false));
+
+    let all_cpp = [
+        "approot/src/api/readlistcache.cpp",
+        "approot/src/tags/import/tagcandidates.cpp",
+        "approot/tests/tags_test.cpp",
+        "approot/top.cpp",
+    ];
+    let (h_globstar, err1) = run_cli(root, &["--no-config", "approot/**/*.cpp"]);
+    assert!(!err1.contains("does not exist"));
+    assert_exact_set(
+        "cli approot/**/*.cpp",
+        "matches .cpp files at depths 1, 2, 3, and 4 instead of collapsing to depth 2",
+        h_globstar,
+        &all_cpp,
+    );
+
+    let (h_single_star, err2) = run_cli(root, &["--no-config", "approot/*/*.cpp"]);
+    assert!(!err2.contains("does not exist"));
+    assert_exact_set(
+        "cli approot/*/*.cpp",
+        "matches exact depth-2 .cpp files only",
+        h_single_star,
+        &["approot/tests/tags_test.cpp"],
+    );
+
+    let (h_direct, err3) = run_cli(root, &["--no-config", "approot/*.cpp"]);
+    assert!(!err3.contains("does not exist"));
+    assert_exact_set(
+        "cli approot/*.cpp",
+        "matches direct depth-1 .cpp files only",
+        h_direct,
+        &["approot/top.cpp"],
+    );
+
+    // Verify FileDiscoveryStage preserves '**' identically to ParallelFileProcessor.
+    let root_str = root.to_string_lossy().replace('\\', "/");
+    let context = yek::pipeline::ProcessingContext::new(
+        yek::models::InputConfig {
+            input_paths: vec![
+                format!("{root_str}/approot/**/*.{{h,cpp}}"),
+                format!("{root_str}/libs/ui/API.md"),
+            ],
+            ignore_patterns: Vec::new(),
+            binary_extensions: std::collections::HashSet::new(),
+            max_git_depth: 100,
+            git_boost_max: Some(100),
+        },
+        yek::models::OutputConfig::default(),
+        yek::models::ProcessingConfig::default(),
+        yek::models::RepositoryInfo::new(root.to_path_buf(), false),
+        std::sync::Arc::new(yek::repository::RealFileSystem),
+    );
+    let discovered = yek::pipeline::FileDiscoveryStage::new()
+        .process(Vec::new(), &context)
+        .unwrap();
+    let discovered_paths: Vec<String> = discovered
+        .into_iter()
+        .map(|f| f.rel_path.replace('\\', "/"))
+        .collect();
+    assert_exact_set(
+        "FileDiscoveryStage approot/**/*.{h,cpp} + API.md",
+        "pipeline discovery preserves recursive globstar and brace alternation across all depths",
+        discovered_paths,
+        &[
+            "libs/ui/API.md",
+            "approot/src/api/readlistcache.cpp",
+            "approot/src/api/readlistcache.h",
+            "approot/src/tags/import/tagcandidates.cpp",
+            "approot/tests/tags_test.cpp",
+            "approot/top.cpp",
+        ],
+    );
 }

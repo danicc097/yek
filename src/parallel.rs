@@ -860,7 +860,7 @@ impl PathPatternMatcher {
 
     /// Build an include matcher for a parsed input glob.
     ///
-    /// File globs (`is_dir_only == false`) match only the entry itself so e.g. `**/*watchlist*`
+    /// File globs (`is_dir_only == false`) match only the entry itself so e.g. `**/*readlist*`
     /// selects matching files without pulling in unrelated files inside matching directories.
     /// Directory globs ending in `/` (`is_dir_only == true`) match files inside any matching
     /// directory at any nesting depth.

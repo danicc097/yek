@@ -115,14 +115,14 @@ void Widget::setTitle(const QString& t) {
 
 #[test]
 fn test_peek_go_interfaces_structs_and_funcs() {
-    let go_src = r#"package watchlist
+    let go_src = r#"package readlist
 
 import (
 	"context"
 	"net/http"
 )
 
-// Store manages watchlist entries.
+// Store manages readlist entries.
 type Store interface {
 	Get(ctx context.Context, id string) (*Item, error)
 	Save(ctx context.Context, item *Item) error
@@ -153,8 +153,8 @@ func (i *Item) Summary() interface{} {
 func asmFast(x int) int
 "#;
 
-    let out = peek_file("watchlist/store.go", go_src);
-    assert!(out.contains("package watchlist"));
+    let out = peek_file("readlist/store.go", go_src);
+    assert!(out.contains("package readlist"));
     assert!(!out.contains("import"));
     assert!(out.contains("type Store interface {"));
     assert!(out.contains("Get(ctx context.Context, id string) (*Item, error)"));
